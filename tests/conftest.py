@@ -12,6 +12,19 @@ from sf_toolkit.client import AsyncSalesforceClient, SalesforceClient
 from sf_toolkit.auth.login_cli import cli_login
 
 
+def pytest_addoption(parser):
+    group = parser.getgroup("Salesforce scratch org")
+    group.addoption(
+        "--scratch-org",
+        action="store_true",
+        help="Create/delete one live scratch org (also requires --with-integration)",
+    )
+    group.addoption(
+        "--dev-hub",
+        help="Authenticated Dev Hub alias/username for --scratch-org",
+    )
+
+
 @pytest.fixture(scope="session")
 def cached_cli_login():
     """Fixture that caches the CLI login token for the entire test session"""

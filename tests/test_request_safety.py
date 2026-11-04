@@ -176,3 +176,107 @@ async def test_no_replay_disables_redirects_even_when_client_enables_them(
     )
     assert response.status_code == 307
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "new_instance", ["https://org.example", "https://new.example:444"]
+)
+@pytest.mark.parametrize("alternate_origin", [False, True])
+async def test_refresh_retargets_only_previous_instance_origin(
+    client_factory, new_instance, alternate_origin
+):
+    calls, refreshed = [], []
+
+    def login():
+        yield httpx.Request("POST", "https://login.example/token")
+        return SalesforceToken(httpx.URL(new_instance), "new-token")
+
+    def handler(req):
+        # Snapshot: auth reuses and mutates the original Request on replay.
+        calls.append((req.url, dict(req.headers)))
+        if req.url.host == "login.example":
+            assert "Authorization" not in req.headers
+            data, status = b"{}", 200
+        elif req.headers["Authorization"] == "Bearer new-token":
+            data, status = b"{}", 200
+        else:
+            data, status = b'[{"errorCode":"INVALID_SESSION_ID"}]', 401
+        return httpx.Response(status, stream=httpx.ByteStream(data))
+
+    client = client_factory(
+        handler,
+        login=login,
+        token_refresh_callback=refreshed.append,
+        allowed_resource_origins=["https://files.example"],
+    )
+    origin = "https://files.example" if alternate_origin else "https://org.example"
+    path = "/services/data/v66.0/query?q=a%2Fb%20c&next=%25"
+    response = await call(client, url=origin + path)
+    assert response.status_code == 200
+    expected_origin = origin if alternate_origin else new_instance
+    assert [str(url) for url, _ in calls] == [
+        origin + path,
+        "https://login.example/token",
+        expected_origin + path,
+    ]
+    assert calls[2][0].raw_path == calls[0][0].raw_path
+    assert calls[0][1]["authorization"] == "Bearer test-token"
+    assert calls[2][1]["authorization"] == "Bearer new-token"
+    assert calls[2][1]["host"] == httpx.URL(expected_origin).netloc.decode("ascii")
+    assert str(client.base_url) == new_instance
+    assert refreshed == [SalesforceToken(httpx.URL(new_instance), "new-token")]
+    # Subsequent relative requests use the callback's new base URL as well.
+    await call(client)
+    assert calls[-1][0].host == httpx.URL(new_instance).host
+    assert calls[-1][0].port == httpx.URL(new_instance).port
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "new_instance", ["http://new.example", "https://user@new.example"]
+)
+async def test_refresh_rejects_unsafe_instance_change(client_factory, new_instance):
+    calls = []
+
+    def login():
+        yield httpx.Request("POST", "https://login.example/token")
+        return SalesforceToken(httpx.URL(new_instance), "new-token")
+
+    def handler(req):
+        calls.append(req.url.host)
+        if req.url.host == "login.example":
+            return httpx.Response(200, json={})
+        return httpx.Response(401, json=[{"errorCode": "INVALID_SESSION_ID"}])
+
+    client = client_factory(handler, login=login)
+    with pytest.raises(
+        SalesforceOriginError, match="unsafe Salesforce instance change"
+    ):
+        await call(client)
+    assert calls == ["org.example", "login.example"]
+    assert client.auth.token.token == "test-token"
+    assert str(client.base_url) == "https://org.example"
+
+
+@pytest.mark.asyncio
+async def test_instance_change_does_not_override_no_replay(client_factory):
+    calls = []
+
+    def login():
+        pytest.fail("NO_REPLAY must not refresh even if the instance would change")
+        yield
+        return SalesforceToken(httpx.URL("https://new.example"), "new-token")
+
+    def handler(req):
+        calls.append(req.url)
+        return httpx.Response(401, json=[{"errorCode": "INVALID_SESSION_ID"}])
+
+    client = client_factory(handler, login=login)
+    response = await call(
+        client, extensions=NO_REPLAY.extensions, response_status_raise=False
+    )
+    assert response.status_code == 401
+    assert len(calls) == 1
+    assert client.auth.token.token == "test-token"
+    assert str(client.base_url) == "https://org.example"

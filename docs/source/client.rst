@@ -45,7 +45,7 @@ Basic Usage
         # You can also perform other CRUD operations, bulk operations, etc.
         # e.g. sf.post(sf.sobjects_url + "/Account", data={...})
 
-   # Client session is automatically closed when exiting the context manager
+    # Client session is automatically closed when exiting the context manager
 
 Asynchronous Usage
 --------------------
@@ -132,7 +132,7 @@ You can register and manage multiple connections to different Salesforce orgs:
 
             # Later, you can retrieve connections by name
             prod_client = SalesforceClient.get_connection("production")
-             sandbox_client = SalesforceClient.get_connection("sandbox")
+            sandbox_client = SalesforceClient.get_connection("sandbox")
 
 Authenticated origins and request replay
 ------------------------------------------------------------
@@ -142,6 +142,12 @@ origin (scheme, hostname and port). An unrelated absolute URL, HTTP downgrade,
 or embedded user information raises ``sf_toolkit.auth.SalesforceOriginError``
 before the resource request is sent. OAuth/SOAP login exchanges use their own
 configured endpoints; those are not implicitly trusted resource destinations.
+
+This is a security-related compatibility change: HTTP localhost/loopback mocks
+are also rejected, even when explicitly listed as trusted origins. For local
+tests use an in-memory HTTPX transport with an HTTPS instance URL, or an HTTPS
+mock with a trusted test certificate. Do not disable origin protection to send
+Salesforce credentials to an HTTP mock.
 
 If an integration genuinely requires another resource origin, opt in explicitly:
 
@@ -182,9 +188,34 @@ Use a per-request policy for operations where **no replay is acceptable**:
 ``NO_REPLAY`` disables toolkit transport retries, authentication-refresh replay,
 and redirects, even if the client enables redirects. Initial login is still
 allowed before the resource request. Policies also work with ``build_request``/
-``send`` and ``stream``. Async clients take the same HTTPX configuration options,
-including timeouts, redirects, event hooks, and trusted resource origins.
+``send`` and ``stream``.
+
+When an expired-session refresh returns a different HTTPS instance, a permitted
+replay aimed at the previous instance's exact origin moves to the new instance,
+preserving path and query. Explicitly trusted alternate-origin requests stay on
+that alternate origin; arbitrary untrusted URLs are still rejected. An unsafe
+new instance (HTTP or user information in the URL) raises
+``SalesforceOriginError`` without a replay. ``NO_REPLAY`` prevents refresh and
+retargeting as well as replay; it does not migrate an expired request.
 
 These controls cannot prevent retries inside a custom transport, proxy, or
 remote service. A timeout/lost response after a write has an **unknown outcome**:
 read back and reconcile the state rather than treating it as proof of failure.
+
+HTTPX configuration and transport ownership
+-------------------------------------------
+
+Both clients forward HTTPX client options such as timeouts, redirects and event
+hooks. Their default retry transports also honor ``verify`` (including an exact
+``ssl.SSLContext``), ``cert``, ``limits``, ``trust_env``, ``http1`` and ``http2``.
+HTTP/2 requires HTTPX's optional HTTP/2 dependencies. Prefer loading client
+certificates into an SSL context; HTTPX deprecates its ``cert`` argument.
+
+This is not full HTTPX transport parity. A supplied ``transport`` or ``mounts``
+entry owns its TLS, pooling and retry settings; the toolkit does not rebuild or
+wrap it. HTTPX closes supplied transports when the client closes. Explicit
+``proxy`` transports are constructed by HTTPX and do not inherit toolkit retry
+behavior. Because the toolkit supplies a retry transport, automatic environment
+proxy discovery is not enabled; configure ``proxy`` or ``mounts`` explicitly.
+``trust_env`` still controls environment-based TLS trust configuration on the
+default retry transport and is retained as a client option.

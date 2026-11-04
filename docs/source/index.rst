@@ -19,6 +19,7 @@ It provides a clean, object-oriented interface for connecting to Salesforce inst
    bulk_api
    metadata
    advanced
+   testing
    api_reference
 
 Indices and tables

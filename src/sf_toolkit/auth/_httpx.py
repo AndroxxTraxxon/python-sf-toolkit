@@ -126,6 +126,7 @@ class SalesforceAuth(httpx.Auth):
         self._authorize(request)
         response = yield request
         if policy.allow_auth_replay and self.login and self._expired_session(response):
+            previous_origin = https_origin(self.token.instance)
             try:
                 login_flow = self.login()
                 login_request = next(login_flow)
@@ -138,9 +139,27 @@ class SalesforceAuth(httpx.Auth):
 
             except StopIteration as login_result:
                 new_token = login_result.value
+                try:
+                    new_origin = https_origin(new_token.instance)
+                except SalesforceOriginError:
+                    raise SalesforceOriginError(
+                        "Cannot replay after an unsafe Salesforce instance change"
+                    ) from None
                 self.token = new_token
                 if self.callback is not None:
                     self.callback(new_token)
 
+            if (
+                new_origin != previous_origin
+                and https_origin(request.url) == previous_origin
+            ):
+                # Only the previous authenticated instance may migrate. Explicit
+                # alternate origins stay put, and path/query bytes are unchanged.
+                request.url = request.url.copy_with(
+                    scheme=new_token.instance.scheme,
+                    host=new_token.instance.host,
+                    port=new_token.instance.port,
+                )
+                request.headers["Host"] = request.url.netloc.decode("ascii")
             self._authorize(request)
             response = yield request

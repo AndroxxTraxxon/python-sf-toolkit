@@ -5,7 +5,6 @@ Session headers and OAuth metadata can contain secrets: repr/errors never dump
 XML, fault messages, or record values. Access those values explicitly instead.
 """
 
-from copy import deepcopy
 from dataclasses import dataclass
 import re
 
@@ -46,6 +45,23 @@ def _metadata_type(value: str) -> str:
     if not isinstance(value, str) or not _TYPE.fullmatch(value):
         raise ValueError("Invalid Metadata API type name")
     return value
+
+
+def _xml_parser(*, clean=False):
+    return etree.XMLParser(
+        resolve_entities=False,
+        no_network=True,
+        load_dtd=False,
+        remove_blank_text=clean,
+        remove_comments=clean,
+    )
+
+
+def _clone_xml(node):
+    # deepcopy drops inherited aliases used only in QName *values*. Serializing
+    # in the original context materializes every in-scope namespace, including
+    # nested prefix shadowing. Never reparent the clone into another XML tree.
+    return etree.fromstring(etree.tostring(node, with_tail=False), _xml_parser())
 
 
 @dataclass(repr=False)
@@ -90,7 +106,7 @@ class MetadataRecord:
         return self.get("fullName")
 
     def copy(self) -> "MetadataRecord":
-        return type(self)(self.metadata_type, deepcopy(self.element))
+        return type(self)(self.metadata_type, _clone_xml(self.element))
 
 
 @dataclass(frozen=True, repr=False)
@@ -108,8 +124,8 @@ class MetadataSaveResult:
 
 
 class _MetadataSoap:
-    # Configurable on a resource instance; enforced while streaming, not after
-    # buffering an arbitrarily large or compressed response into memory.
+    # Bounds our response buffer, not upstream transport allocations or the XML
+    # tree. Compressed responses are rejected before consuming an unread stream.
     max_response_bytes: int = 10 * 1024 * 1024
     client: SalesforceClient | AsyncSalesforceClient
 
@@ -153,9 +169,14 @@ class _MetadataSoap:
             if not record.full_name or not record.full_name.strip():
                 raise ValueError("Metadata update requires fullName")
             names.append(record.full_name)
-            node = deepcopy(record.element)
+            node = _clone_xml(record.element)
             node.tag = f"{{{META}}}metadata"
-            node.set(f"{{{XSI}}}type", etree.QName(META, metadata_type))
+            # QName-valued node.set can segfault in supported lxml/libxml2 when
+            # META is the default namespace. Bind the QName as ordinary text;
+            # an unprefixed QName resolves against the default namespace.
+            prefix = next(key for key, uri in node.nsmap.items() if uri == META)
+            declared_type = f"{prefix}:{metadata_type}" if prefix else metadata_type
+            node.set(f"{{{XSI}}}type", declared_type)
             content.append(node)
         if len(set(names)) != len(names):
             raise ValueError("Duplicate metadata full names")
@@ -191,14 +212,7 @@ class _MetadataSoap:
     @staticmethod
     def _parse(operation: str, status: int, data: bytes):
         try:
-            parser = etree.XMLParser(
-                resolve_entities=False,
-                no_network=True,
-                load_dtd=False,
-                remove_blank_text=True,
-                remove_comments=True,
-            )
-            root = etree.fromstring(data, parser)
+            root = etree.fromstring(data, _xml_parser(clean=True))
             if root.getroottree().docinfo.doctype:
                 raise MetadataResponseError(
                     "DOCTYPE is not permitted in Metadata responses"
@@ -241,7 +255,7 @@ class _MetadataSoap:
                     or node.nsmap.get(prefix or None) != META
                 ):
                     raise MetadataResponseError("Unexpected Metadata record type")
-            record = MetadataRecord(metadata_type, deepcopy(node))
+            record = MetadataRecord(metadata_type, _clone_xml(node))
             try:
                 full_name = record.full_name
             except ValueError:
@@ -287,6 +301,21 @@ class _MetadataSoap:
             raise MetadataResponseError("Missing Metadata save results")
         return results
 
+    @staticmethod
+    def _check_encoding(response):
+        encoding = response.headers.get("Content-Encoding")
+        if encoding is not None and any(
+            part.strip().lower() != "identity" for part in encoding.split(",")
+        ):
+            raise MetadataResponseError(
+                "Compressed/encoded Metadata SOAP responses are not supported"
+            )
+
+    def _append_response(self, data: bytearray, chunk: bytes):
+        if len(chunk) > self.max_response_bytes - len(data):
+            raise MetadataResponseError("Metadata SOAP response exceeds size limit")
+        data.extend(chunk)
+
 
 class MetadataSoapResource(_MetadataSoap, ApiResource):
     client: SalesforceClient
@@ -308,15 +337,21 @@ class MetadataSoapResource(_MetadataSoap, ApiResource):
             auth=None,
             follow_redirects=False,
             extensions=NO_REPLAY.extensions,
-            headers={"Content-Type": "text/xml; charset=UTF-8", "SOAPAction": '""'},
+            headers={
+                "Content-Type": "text/xml; charset=UTF-8",
+                "SOAPAction": '""',
+                "Accept-Encoding": "identity",
+            },
         ) as response:
+            self._check_encoding(response)
             data = bytearray()
-            for chunk in response.iter_bytes():
-                data.extend(chunk)
-                if len(data) > self.max_response_bytes:
-                    raise MetadataResponseError(
-                        "Metadata SOAP response exceeds size limit"
-                    )
+            # Custom transports/hooks may already have buffered/decoded content;
+            # we can bound our own copy, but cannot undo those allocations.
+            if response.is_stream_consumed:
+                self._append_response(data, response.content)
+            else:
+                for chunk in response.iter_raw():
+                    self._append_response(data, chunk)
             return self._parse(operation, response.status_code, bytes(data))
 
     def read(self, metadata_type: str, *full_names: str) -> list[MetadataRecord]:
@@ -363,15 +398,19 @@ class AsyncMetadataSoapResource(_MetadataSoap):
             auth=None,
             follow_redirects=False,
             extensions=NO_REPLAY.extensions,
-            headers={"Content-Type": "text/xml; charset=UTF-8", "SOAPAction": '""'},
+            headers={
+                "Content-Type": "text/xml; charset=UTF-8",
+                "SOAPAction": '""',
+                "Accept-Encoding": "identity",
+            },
         ) as response:
+            self._check_encoding(response)
             data = bytearray()
-            async for chunk in response.aiter_bytes():
-                data.extend(chunk)
-                if len(data) > self.max_response_bytes:
-                    raise MetadataResponseError(
-                        "Metadata SOAP response exceeds size limit"
-                    )
+            if response.is_stream_consumed:
+                self._append_response(data, response.content)
+            else:
+                async for chunk in response.aiter_raw():
+                    self._append_response(data, chunk)
             return self._parse(operation, response.status_code, bytes(data))
 
     async def read(self, metadata_type: str, *full_names: str) -> list[MetadataRecord]:

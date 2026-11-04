@@ -1,4 +1,8 @@
+import gzip
 import inspect
+from pathlib import Path
+import subprocess
+import sys
 
 import httpx
 import pytest
@@ -336,3 +340,208 @@ async def test_metadata_bootstraps_login_and_version(client_type):
             await client.aclose()
         else:
             client.close()
+
+
+def _resolved_type(node):
+    prefix, _, local = node.get(f"{{{XSI}}}type").rpartition(":")
+    return node.nsmap[prefix or None], local
+
+
+async def _namespace_round_trip(client_type, default_namespace):
+    """Run in a subprocess: a QName API regression must not crash pytest."""
+    xsd = "http://www.w3.org/2001/XMLSchema"
+    binding = f'xmlns="{META}"' if default_namespace else f'xmlns:m="{META}"'
+    tag = "" if default_namespace else "m:"
+    type_name = "CustomMetadata" if default_namespace else "m:CustomMetadata"
+    payload = f"""
+    <s:Envelope xmlns:s="{SOAP}" {binding} xmlns:xsi="{XSI}" xmlns:xsd="{xsd}"
+                xmlns:alias="{META}">
+      <s:Body><{tag}readMetadataResponse><{tag}result>
+        <{tag}records xsi:type="{type_name}" xmlns:q="urn:record-only">
+          <{tag}fullName>Settings.Enabled</{tag}fullName>
+          <{tag}label>Before</{tag}label>
+          <{tag}values xsi:type="q:Outer">
+            <{tag}value xsi:type="xsd:boolean">true</{tag}value>
+            <{tag}future xsi:type="alias:Future"/>
+            <{tag}nested xmlns:q="urn:shadowed" xsi:type="q:Inner">
+              <{tag}child xsi:type="q:Child"/>
+            </{tag}nested>
+            <{tag}sibling xsi:type="q:Sibling"/>
+          </{tag}values>
+        </{tag}records>
+      </{tag}result></{tag}readMetadataResponse></s:Body>
+    </s:Envelope>""".encode()
+    sent = []
+
+    def handler(request):
+        sent.append(request.content)
+        if len(sent) == 1:
+            data = payload
+        else:
+            data = envelope(
+                "updateMetadata",
+                "<m:result><m:fullName>Settings.Enabled</m:fullName>"
+                "<m:success>true</m:success></m:result>",
+            )
+        return httpx.Response(200, stream=httpx.ByteStream(data))
+
+    def check_namespaces(node):
+        assert _resolved_type(node) == (META, "CustomMetadata")
+        values = node.find(f"{{{META}}}values")
+        assert _resolved_type(values) == ("urn:record-only", "Outer")
+        assert _resolved_type(values[0]) == (xsd, "boolean")
+        assert _resolved_type(values[1]) == (META, "Future")
+        assert _resolved_type(values[2]) == ("urn:shadowed", "Inner")
+        assert _resolved_type(values[2][0]) == ("urn:shadowed", "Child")
+        assert _resolved_type(values[3]) == ("urn:record-only", "Sibling")
+
+    client = client_type(
+        token=SalesforceToken(httpx.URL("https://org.example"), "session-secret"),
+        api_version=66,
+        transport=httpx.MockTransport(handler),
+    )
+    try:
+        original = (
+            await invoke(client.metadata, "read", "CustomMetadata", "Settings.Enabled")
+        )[0]
+        check_namespaces(original.element)
+        updated = original.copy()
+        check_namespaces(updated.element)
+        updated.set("label", "After")
+        results = await invoke(client.metadata, "update", updated)
+        assert results[0].success
+        xml = etree.fromstring(sent[1])
+        node = xml.find(f"{{{SOAP}}}Body/{{{META}}}updateMetadata/{{{META}}}metadata")
+        check_namespaces(node)
+        assert node.findtext(f"{{{META}}}label") == "After"
+        assert original.get("label") == "Before"
+    finally:
+        if isinstance(client, AsyncSalesforceClient):
+            await client.aclose()
+        else:
+            client.close()
+
+
+@pytest.mark.parametrize("client_name", ["SalesforceClient", "AsyncSalesforceClient"])
+@pytest.mark.parametrize("default_namespace", [False, True], ids=["prefix", "default"])
+def test_namespace_round_trip_subprocess(client_name, default_namespace):
+    # Disable core dumps too: tests must never leave secret-bearing crash files.
+    script = (
+        "import asyncio, runpy\n"
+        "try:\n"
+        "    import resource\n"
+        "except ImportError:\n"
+        "    pass  # resource is unavailable on Windows\n"
+        "else:\n"
+        "    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))\n"
+        f"scope = runpy.run_path({str(Path(__file__).resolve())!r}); "
+        f"asyncio.run(scope['_namespace_round_trip'](scope[{client_name!r}], "
+        f"{default_namespace!r}))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+class TrackedStream(httpx.SyncByteStream, httpx.AsyncByteStream):
+    def __init__(self, chunks):
+        self.chunks = chunks
+        self.consumed = 0
+        self.closed = False
+
+    def __iter__(self):
+        for chunk in self.chunks:
+            self.consumed += 1
+            yield chunk
+
+    async def __aiter__(self):
+        for chunk in self:
+            yield chunk
+
+    def close(self):
+        self.closed = True
+
+    async def aclose(self):
+        self.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "encoding", ["gzip", "gzip, gzip", "deflate", "br", "unknown", "identity, GZIP"]
+)
+async def test_encoded_unread_response_rejected_without_consuming(exchange, encoding):
+    client, sent, responses = exchange
+    client.metadata.max_response_bytes = 16
+    payload = gzip.compress(b"x" * 512)
+    if encoding == "gzip, gzip":
+        payload = gzip.compress(payload)
+    stream = TrackedStream([payload])
+    response = httpx.Response(
+        200, headers={"Content-Encoding": encoding}, stream=stream
+    )
+    assert not response.is_stream_consumed
+    responses.append(response)
+    with pytest.raises(MetadataResponseError, match="encoded"):
+        await invoke(client.metadata, "read", "CustomMetadata", "Settings.Enabled")
+    assert sent[0].headers["Accept-Encoding"] == "identity"
+    assert stream.consumed == 0
+    assert stream.closed
+    assert response.is_closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "chunks", [[b"x" * 17, b"unread"], [b"x" * 8, b"x" * 9, b"unread"]]
+)
+async def test_raw_stream_limit_closes_before_reading_more(exchange, chunks):
+    client, _, responses = exchange
+    client.metadata.max_response_bytes = 16
+    stream = TrackedStream(chunks)
+    response = httpx.Response(200, stream=stream)
+    responses.append(response)
+    with pytest.raises(MetadataResponseError, match="size limit"):
+        await invoke(client.metadata, "read", "CustomMetadata", "Settings.Enabled")
+    assert stream.consumed == len(chunks) - 1
+    assert stream.closed
+    assert response.is_closed
+    # The over-budget chunk is checked before modifying the resource buffer.
+    data = bytearray(b"existing")
+    with pytest.raises(MetadataResponseError, match="size limit"):
+        client.metadata._append_response(data, b"x" * 9)
+    assert data == b"existing"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding", [None, "identity", "Identity"])
+async def test_identity_stream_at_exact_size_limit(exchange, encoding):
+    client, _, responses = exchange
+    payload = read_response()
+    client.metadata.max_response_bytes = len(payload)
+    stream = TrackedStream([payload[:100], payload[100:]])
+    headers = {} if encoding is None else {"Content-Encoding": encoding}
+    responses.append(httpx.Response(200, stream=stream, headers=headers))
+    records = await invoke(
+        client.metadata, "read", "ExtlClntAppGlobalOauthSettings", "AppGlobal"
+    )
+    assert records[0].full_name == "AppGlobal"
+    assert stream.consumed == 2
+    assert stream.closed
+
+
+@pytest.mark.asyncio
+async def test_buffered_decoded_response_still_rejects_encoding(exchange):
+    client, _, responses = exchange
+    response = httpx.Response(
+        200,
+        headers={"Content-Encoding": "gzip"},
+        content=gzip.compress(read_response()),
+    )
+    assert response.is_stream_consumed
+    assert response.content == read_response()  # HTTPX already decoded upstream.
+    responses.append(response)
+    with pytest.raises(MetadataResponseError, match="encoded"):
+        await invoke(
+            client.metadata, "read", "ExtlClntAppGlobalOauthSettings", "AppGlobal"
+        )
+    assert response.is_closed

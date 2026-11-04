@@ -126,8 +126,10 @@ accepts 1–10 components of one type (up to 200 for ``CustomMetadata`` and
 ``CustomApplication``). Calls are not automatically split into multiple writes.
 
 ``MetadataRecord`` preserves the XML tree, including nested/unknown fields,
-namespaces, QName-valued attributes and ordering. Use ``get``/``set`` for scalar
-fields, ``copy`` for a deep copy, and ``element`` for explicit nested XML edits.
+namespaces, QName-valued attributes and ordering. This includes default
+namespaces, aliases inherited from the SOAP envelope or record, and locally
+shadowed prefixes. Use ``get``/``set`` for scalar fields, ``copy`` for a deep copy,
+and ``element`` for explicit nested XML edits.
 New fields must be placed in Salesforce schema order; this is a schema-independent
 adapter, not a generated WSDL model or a guarantee that every type supports CRUD.
 
@@ -147,15 +149,35 @@ a fault instead of automatically resending the envelope. Authenticate afresh and
 retry reads deliberately. An update timeout has an unknown outcome and must be
 reconciled before another write.
 
-Responses are parsed with DTD/entity/network loading disabled and a default
-10 MiB decompressed streaming limit. Set ``client.metadata.max_response_bytes``
-to an appropriate larger limit when needed. Secret-bearing metadata is never
-written to files by the resource. Do not log request/response bodies through
-HTTPX hooks or custom transports.
+Responses are parsed with DTD/entity/network loading disabled. Requests advertise
+``Accept-Encoding: identity``; responses with any non-identity
+``Content-Encoding`` (including stacked encodings) raise ``MetadataResponseError``
+before an unread response stream is consumed or decoded. Servers/proxies must
+honor this uncompressed-response policy.
+
+The default ``client.metadata.max_response_bytes`` is 10 MiB. Raw chunks are
+checked against the remaining capacity **before** being appended to the resource's
+response buffer, and streams are closed on errors. This bounds the response
+buffer, not total process memory: a transport-provided chunk is already allocated,
+conversion to bytes and the XML tree need additional memory, and a custom
+transport or response hook may have already buffered/decompressed a response
+before the resource sees it. Already-buffered identity responses are checked
+before copying; an encoding header is still rejected even if a custom transport
+already decoded the body. The resource cannot undo upstream allocations. Set the
+limit appropriately, and avoid buffering/decoding hooks for untrusted responses.
+Secret-bearing metadata is never written to files by the resource. Do not log
+request/response bodies through HTTPX hooks or custom transports.
 
 Preserving returned fields does **not** make a metadata update atomic or preserve
 settings Salesforce does not expose. Callers remain responsible for permissions,
 concurrent edits, production safeguards, and verification of the resulting state.
+
+Local HTTPX tests establish request safety and XML round trips, not Salesforce
+provider acceptance. The opt-in :doc:`testing` suite also checks real Custom
+Metadata read/copy/update and missing-record behavior against a disposable
+scratch org, using both clients. Other metadata types, provider ``fullName``
+normalization and broader SOAP Accept-header negotiation still need targeted
+provider validation; no universal response-shape or header compatibility is claimed.
 
 References: `readMetadata <https://developer.salesforce.com/docs/atlas.en-us.api_meta.meta/api_meta/meta_readMetadata.htm>`_
 and `updateMetadata <https://developer.salesforce.com/docs/atlas.en-us.api_meta.meta/api_meta/meta_updateMetadata.htm>`_.

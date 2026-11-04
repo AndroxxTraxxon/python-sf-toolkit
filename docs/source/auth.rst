@@ -208,6 +208,11 @@ After changing a certificate, verify with a **new client and no cached token**
 so success establishes a fresh JWT login. Use a separate connection name if
 the old client is still open; do not mutate a live client's credentials.
 
+Local cryptographic tests verify key loading and assertion construction, not
+Salesforce's acceptance of a JWT audience for every login/My Domain/sandbox
+configuration. Validate audience behavior against the intended provider endpoint
+in a sandbox; no audience policy change is inferred from local tests alone.
+
 Client Credentials Flow
 ^^^^^^^^^^^^^^^^^^^^^^^
 

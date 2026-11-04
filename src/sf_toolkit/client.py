@@ -34,6 +34,16 @@ _T = TypeVar("_T")
 _SCB = TypeVar("_SCB", bound="SalesforceClientBase")
 
 
+def _transport_options(kwargs: dict[str, Any]) -> dict[str, Any]:
+    # Keep these in kwargs too: HTTPX also uses them for proxy mounts, HTTP/2
+    # dependency validation and client-level trust_env behavior.
+    return {
+        key: kwargs[key]
+        for key in ("verify", "cert", "limits", "trust_env", "http1", "http2")
+        if key in kwargs
+    }
+
+
 class OrgType(Enum):
     PRODUCTION = "Production"
     SCRATCH = "Scratch"
@@ -182,7 +192,9 @@ class AsyncSalesforceClient(AsyncClient, SalesforceClientBase):
         )
         if transport is None:
             transport = AsyncRetryTransport(
-                max_retries=max_retries, backoff_factor=backoff_factor
+                max_retries=max_retries,
+                backoff_factor=backoff_factor,
+                **_transport_options(kwargs),
             )
         kwargs.setdefault("timeout", 60)
         kwargs.setdefault("headers", {"Accept": "application/json"})
@@ -315,7 +327,9 @@ class SalesforceClient(Client, SalesforceClientBase):
             kwargs["timeout"] = 60  # apply generous default timeout
         if transport is None:
             transport = RetryTransport(
-                max_retries=max_retries, backoff_factor=backoff_factor
+                max_retries=max_retries,
+                backoff_factor=backoff_factor,
+                **_transport_options(kwargs),
             )
         super().__init__(auth=auth, transport=transport, **kwargs)
         self.register(connection_name=connection_name, api_version=api_version)

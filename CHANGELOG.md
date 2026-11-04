@@ -9,15 +9,33 @@
 - Do not retry POST after ambiguous read/write/protocol failures by default.
 - Restrict Salesforce bearer tokens to the session instance's HTTPS origin,
   with explicit opt-in for trusted alternate resource origins.
+- **Compatibility/security:** HTTP localhost/loopback resource mocks are also
+  rejected; use an in-memory HTTPS-URL transport or a trusted HTTPS mock.
+- Avoid a native lxml crash when updating default-namespaced Metadata records;
+  preserve inherited QName-only namespace aliases and nested prefix shadowing
+  throughout read/copy/update.
+- Honor TLS context/verification, certificates, connection limits, environment
+  trust and HTTP protocol options on both default retry transports. Explicit
+  custom transports retain ownership of their configuration and lifecycle.
+- Request uncompressed Metadata SOAP responses and reject encoded responses
+  before consuming unread streams; check raw chunks before buffering them.
+- Retarget permitted expired-session replays only from the previous authenticated
+  instance's exact origin when refresh changes the HTTPS instance; preserve
+  path/query, alternate origins, origin fencing and `NO_REPLAY` behavior.
+- Correct the indentation of the multiple-connections documentation example.
 
 ### Features
+- Opt-in Salesforce CLI scratch-org acceptance tests for sync/async Custom
+  Metadata read/copy/update, missing records and Tooling fetch/delete, with
+  explicit target identity checks and automatic scratch-org cleanup.
 - Per-request replay policy, including `NO_REPLAY` for transport retries,
   expired-session replay, and redirects, in sync and async clients.
 - Metadata SOAP read/update resources with XML-preserving records, structured
   results/faults, bounded safe parsing, and non-replaying requests.
 - Optional `jwt` extra with encrypted PEM/OpenSSH RSA key loading and passphrase
   support, including RSA-4096 and loaded key objects.
-- Async HTTPX configuration parity and expanded authentication/security guides.
+- Expanded sync/async HTTPX configuration and authentication/security guides,
+  with explicit custom-transport/proxy and response-memory limitations.
 
 ## [v0.2.3] - 2025-04-28
 ### 🐛 Fixes
