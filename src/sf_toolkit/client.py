@@ -125,7 +125,7 @@ class SalesforceClientBase(ClientBaseProto, metaclass=ABCMeta):
 
     @property
     def tooling_sobjects_url(self):
-        return f"{self.data_url}/tooling"
+        return f"{self.tooling_url}/sobjects"
 
     @property
     def metadata_url(self):
