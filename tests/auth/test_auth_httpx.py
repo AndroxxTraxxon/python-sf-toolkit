@@ -24,7 +24,7 @@ def test_auth_flow_with_token():
     token = SalesforceToken(httpx.URL("https://test.instance"), token="test_token")
     auth = SalesforceAuth(session_token=token)
 
-    request = httpx.Request("GET", "https://example.com")
+    request = httpx.Request("GET", "https://test.instance")
     flow = auth.auth_flow(request)
 
     # Get the modified request
@@ -47,7 +47,7 @@ def test_auth_flow_initial_login():
     callback = MagicMock()
     auth = SalesforceAuth(login=mock_login, callback=callback)
 
-    request = httpx.Request("GET", "https://example.com")
+    request = httpx.Request("GET", "https://test.instance")
     flow = auth.auth_flow(request)
 
     # Get the login request
@@ -85,7 +85,7 @@ def test_auth_flow_token_refresh():
         login=mock_login, session_token=initial_token, callback=callback
     )
 
-    request = httpx.Request("GET", "https://example.com")
+    request = httpx.Request("GET", "https://test.instance")
     flow = auth.auth_flow(request)
 
     # Get the modified request with initial token

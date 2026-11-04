@@ -2,7 +2,7 @@ from abc import ABCMeta
 from enum import Enum
 from functools import cached_property
 from types import TracebackType
-from typing import Any, ClassVar, Protocol, TypeVar
+from typing import Any, ClassVar, Iterable, Protocol, TypeVar
 
 from httpx import (
     URL,
@@ -26,6 +26,7 @@ from .auth import (
 from .exceptions import raise_for_status
 from .logger import getLogger
 from .metrics import ApiUsage, parse_api_usage
+from .request_policy import request_policy
 
 LOGGER = getLogger("client")
 
@@ -172,6 +173,8 @@ class AsyncSalesforceClient(AsyncClient, SalesforceClientBase):
         max_retries: int = 3,
         backoff_factor: float = 0.5,
         transport: AsyncBaseTransport | None = None,
+        allowed_resource_origins: Iterable[str | URL] = (),
+        **kwargs: Any,
     ):
         assert login or token, (
             "Either auth or session parameters are required.\n"
@@ -181,10 +184,14 @@ class AsyncSalesforceClient(AsyncClient, SalesforceClientBase):
             transport = AsyncRetryTransport(
                 max_retries=max_retries, backoff_factor=backoff_factor
             )
+        kwargs.setdefault("timeout", 60)
+        kwargs.setdefault("headers", {"Accept": "application/json"})
         super().__init__(
-            auth=SalesforceAuth(login, token, self.handle_token_refresh),
-            headers={"Accept": "application/json"},
+            auth=SalesforceAuth(
+                login, token, self.handle_token_refresh, allowed_resource_origins
+            ),
             transport=transport,
+            **kwargs,
         )
         self.register(api_version, connection_name)
         if token:
@@ -231,12 +238,24 @@ class AsyncSalesforceClient(AsyncClient, SalesforceClientBase):
         return await super().__aexit__(exc_type, exc_value, traceback)
 
     @override
+    async def send(self, request: Request, **kwargs: Any) -> Response:
+        if not request_policy(request).allow_redirects:
+            kwargs["follow_redirects"] = False
+        return await super().send(request, **kwargs)
+
+    @override
     async def request(
-        self, method: str, url: URL | str, resource_name: str = "", **kwargs: Any
+        self,
+        method: str,
+        url: URL | str,
+        resource_name: str = "",
+        response_status_raise: bool = True,
+        **kwargs: Any,
     ) -> Response:
         response = await super().request(method, url, **kwargs)
 
-        raise_for_status(response, resource_name)
+        if response_status_raise:
+            raise_for_status(response, resource_name)
 
         if sforce_limit_info := response.headers.get("Sforce-Limit-Info"):
             self.api_usage = parse_api_usage(sforce_limit_info)
@@ -259,6 +278,13 @@ class AsyncSalesforceClient(AsyncClient, SalesforceClientBase):
             for version in versions_data
         }
 
+    @cached_property
+    def metadata(self):
+        """Async Metadata SOAP read/update resource (REST deploy is sync-only)."""
+        from .resources.metadata_soap import AsyncMetadataSoapResource
+
+        return AsyncMetadataSoapResource(self)
+
 
 class SalesforceClient(Client, SalesforceClientBase):
     token_refresh_callback: TokenRefreshCallback | None
@@ -275,13 +301,16 @@ class SalesforceClient(Client, SalesforceClientBase):
         max_retries: int = 3,
         backoff_factor: float = 0.5,
         transport: BaseTransport | None = None,
+        allowed_resource_origins: Iterable[str | URL] = (),
         **kwargs: Any,
     ):
         assert login or token, (
             "Either auth or session parameters are required.\n"
             "Both are permitted simultaneously."
         )
-        auth = SalesforceAuth(login, token, self.handle_token_refresh)
+        auth = SalesforceAuth(
+            login, token, self.handle_token_refresh, allowed_resource_origins
+        )
         if "timeout" not in kwargs:
             kwargs["timeout"] = 60  # apply generous default timeout
         if transport is None:
@@ -343,6 +372,12 @@ class SalesforceClient(Client, SalesforceClientBase):
         self.unregister_connection(self.connection_name)
         self.unregister_connection(self)
         return super().close()
+
+    @override
+    def send(self, request: Request, **kwargs: Any) -> Response:
+        if not request_policy(request).allow_redirects:
+            kwargs["follow_redirects"] = False
+        return super().send(request, **kwargs)
 
     @override
     def request(

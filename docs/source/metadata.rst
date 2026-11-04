@@ -89,3 +89,73 @@ The `MetadataResource` class exposes methods like `deploy` which allow for deplo
 
 
 For more information, consult the Salesforce Metadata API documentation linked within the methods described.
+
+SOAP read and update
+--------------------
+
+``client.metadata.read(metadata_type, *full_names)`` and
+``client.metadata.update(*records)`` support the Metadata SOAP operations that
+are not exposed through REST deployments. Both are available on sync and async
+clients. REST ``deploy`` remains sync-only.
+
+.. code-block:: python
+
+   # Authenticate with a management identity authorized for this metadata type.
+   records = client.metadata.read("CustomObject", "Example__c")
+   if len(records) != 1:
+       raise ValueError("Expected metadata component was not found")
+   updated = records[0].copy()
+   updated.set("description", "Reviewed description")
+   results = client.metadata.update(updated)
+   for result in results:
+       if not result.success:
+           # Errors expose status_code, message and fields explicitly. Messages
+           # may be sensitive; do not send them to unrestricted logs.
+           handle_metadata_failure(result.full_name, result.errors)
+
+For an async client, await each call:
+
+.. code-block:: python
+
+   records = await client.metadata.read("CustomObject", "Example__c")
+   results = await client.metadata.update(*records)
+
+Read always returns a list; missing/nil components are omitted, so match records
+using ``full_name`` rather than assuming positional correspondence. Each call
+accepts 1–10 components of one type (up to 200 for ``CustomMetadata`` and
+``CustomApplication``). Calls are not automatically split into multiple writes.
+
+``MetadataRecord`` preserves the XML tree, including nested/unknown fields,
+namespaces, QName-valued attributes and ordering. Use ``get``/``set`` for scalar
+fields, ``copy`` for a deep copy, and ``element`` for explicit nested XML edits.
+New fields must be placed in Salesforce schema order; this is a schema-independent
+adapter, not a generated WSDL model or a guarantee that every type supports CRUD.
+
+``MetadataSaveResult`` exposes ``full_name``, ``success``, and ``errors``. Inspect
+**every** result: HTTP 200 can contain failed components. SOAP faults raise
+``MetadataSoapFault`` with ``code``, ``fault_message``, and ``status_code``;
+invalid/oversized responses raise ``MetadataResponseError``. These classes are
+in ``sf_toolkit.resources.metadata_soap``. Record/error repr and SOAP exception
+messages omit secret-bearing payloads; accessing XML or error attributes is
+explicit and should be treated as sensitive.
+
+The resource uses the authenticated session and selected API version, logging
+in/discovering a version if needed. SOAP envelopes contain an explicit session
+header and are sent with automatic auth replay, redirects, and toolkit transport
+retries disabled, for **reads as well as updates**. An expired SOAP session raises
+a fault instead of automatically resending the envelope. Authenticate afresh and
+retry reads deliberately. An update timeout has an unknown outcome and must be
+reconciled before another write.
+
+Responses are parsed with DTD/entity/network loading disabled and a default
+10 MiB decompressed streaming limit. Set ``client.metadata.max_response_bytes``
+to an appropriate larger limit when needed. Secret-bearing metadata is never
+written to files by the resource. Do not log request/response bodies through
+HTTPX hooks or custom transports.
+
+Preserving returned fields does **not** make a metadata update atomic or preserve
+settings Salesforce does not expose. Callers remain responsible for permissions,
+concurrent edits, production safeguards, and verification of the resulting state.
+
+References: `readMetadata <https://developer.salesforce.com/docs/atlas.en-us.api_meta.meta/api_meta/meta_readMetadata.htm>`_
+and `updateMetadata <https://developer.salesforce.com/docs/atlas.en-us.api_meta.meta/api_meta/meta_updateMetadata.htm>`_.

@@ -132,4 +132,59 @@ You can register and manage multiple connections to different Salesforce orgs:
 
             # Later, you can retrieve connections by name
             prod_client = SalesforceClient.get_connection("production")
-            sandbox_client = SalesforceClient.get_connection("sandbox")
+             sandbox_client = SalesforceClient.get_connection("sandbox")
+
+Authenticated origins and request replay
+------------------------------------------------------------
+
+Both clients restrict Salesforce bearer tokens to the session instance's HTTPS
+origin (scheme, hostname and port). An unrelated absolute URL, HTTP downgrade,
+or embedded user information raises ``sf_toolkit.auth.SalesforceOriginError``
+before the resource request is sent. OAuth/SOAP login exchanges use their own
+configured endpoints; those are not implicitly trusted resource destinations.
+
+If an integration genuinely requires another resource origin, opt in explicitly:
+
+.. code-block:: python
+
+   client = SalesforceClient(
+       login=login,
+       allowed_resource_origins=["https://trusted-files.example.com"],
+   )
+
+Every listed origin may receive the Salesforce token. Never populate this list
+from an untrusted pagination URL or use it as a general hostname allowlist.
+Requests with ``auth=None`` deliberately bypass Salesforce authentication and
+its origin check; protect any credentials you supply yourself.
+
+The default retry transport retries transient failures for configured methods
+(GET, HEAD, OPTIONS, PUT, DELETE and PATCH). POST is excluded after an HTTP error
+or an ambiguous read/write/protocol failure. Connection-establishment and pool
+failures can still be retried for any method because no application request has
+been sent. A custom ``retry_methods`` set is an explicit opt-in to replay.
+
+Use a per-request policy for operations where **no replay is acceptable**:
+
+.. code-block:: python
+
+   from sf_toolkit import NO_REPLAY, RequestPolicy
+
+   response = client.post(
+       path,
+       json=payload,
+       extensions=NO_REPLAY.extensions,
+   )
+
+   # Independent control: permit transport retries but not expired-session replay.
+   policy = RequestPolicy(allow_auth_replay=False)
+   response = client.get(path, extensions=policy.extensions)
+
+``NO_REPLAY`` disables toolkit transport retries, authentication-refresh replay,
+and redirects, even if the client enables redirects. Initial login is still
+allowed before the resource request. Policies also work with ``build_request``/
+``send`` and ``stream``. Async clients take the same HTTPX configuration options,
+including timeouts, redirects, event hooks, and trusted resource origins.
+
+These controls cannot prevent retries inside a custom transport, proxy, or
+remote service. A timeout/lost response after a write has an **unknown outcome**:
+read back and reconcile the state rather than treating it as proof of failure.

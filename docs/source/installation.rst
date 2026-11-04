@@ -18,6 +18,16 @@ Installing with pip
 
    pip install sf-toolkit
 
+For RSA JWT bearer authentication (including encrypted PEM and OpenSSH keys),
+install the optional cryptography dependencies:
+
+.. code-block:: bash
+
+   pip install 'sf-toolkit[jwt]'
+
+Other authentication methods do not require this extra. Development installs
+include these dependencies so the real-signature tests can run.
+
 Installing from source
 ----------------------
 

@@ -21,6 +21,7 @@ from typing import Any, Iterable
 import httpx
 
 from .logger import getLogger
+from .request_policy import request_policy
 
 LOGGER = getLogger("retry")
 
@@ -121,6 +122,13 @@ class _RetryConfig:
     def should_retry_status(self, status_code: int) -> bool:
         return status_code in self.retry_statuses
 
+    def should_retry_exception(self, method: str, exc: BaseException) -> bool:
+        # Only establishment/pool failures are known to precede a write. Read,
+        # write and protocol failures may occur after the server committed it.
+        return isinstance(
+            exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+        ) or self.should_retry_method(method)
+
     def delay_for(self, attempt: int, response: httpx.Response | None) -> float:
         if (
             self.respect_retry_after
@@ -143,8 +151,9 @@ class RetryTransport(httpx.HTTPTransport):
     * The response status is in ``retry_statuses`` **and** the request method
       is in ``retry_methods``.
 
-    Connection-level exceptions are retried regardless of method, because they
-    typically occur before the request body has been delivered.
+    Only connection-establishment/pool failures are retried regardless of method.
+    Ambiguous read/write/protocol failures follow ``retry_methods``. A request
+    policy can disable all retries, including connection-establishment retries.
     """
 
     def __init__(
@@ -184,12 +193,15 @@ class RetryTransport(httpx.HTTPTransport):
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         cfg = self._retry
         method = request.method
+        max_retries = cfg.max_retries if request_policy(request).allow_retries else 0
         attempt = 0
         while True:
             try:
                 response = self._send(request)
             except cfg.retryable_exceptions as exc:
-                if attempt >= cfg.max_retries:
+                if attempt >= max_retries or not cfg.should_retry_exception(
+                    method, exc
+                ):
                     raise
                 attempt += 1
                 delay = _compute_backoff(
@@ -212,7 +224,7 @@ class RetryTransport(httpx.HTTPTransport):
             if (
                 cfg.should_retry_status(response.status_code)
                 and cfg.should_retry_method(method)
-                and attempt < cfg.max_retries
+                and attempt < max_retries
             ):
                 attempt += 1
                 delay = cfg.delay_for(attempt, response)
@@ -270,12 +282,15 @@ class AsyncRetryTransport(httpx.AsyncHTTPTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         cfg = self._retry
         method = request.method
+        max_retries = cfg.max_retries if request_policy(request).allow_retries else 0
         attempt = 0
         while True:
             try:
                 response = await self._asend(request)
             except cfg.retryable_exceptions as exc:
-                if attempt >= cfg.max_retries:
+                if attempt >= max_retries or not cfg.should_retry_exception(
+                    method, exc
+                ):
                     raise
                 attempt += 1
                 delay = _compute_backoff(
@@ -298,7 +313,7 @@ class AsyncRetryTransport(httpx.AsyncHTTPTransport):
             if (
                 cfg.should_retry_status(response.status_code)
                 and cfg.should_retry_method(method)
-                and attempt < cfg.max_retries
+                and attempt < max_retries
             ):
                 attempt += 1
                 delay = cfg.delay_for(attempt, response)

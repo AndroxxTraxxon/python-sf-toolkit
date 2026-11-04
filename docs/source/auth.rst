@@ -8,21 +8,24 @@ Quick Reference
 
 Here's a quick reference table of available authentication methods:
 
-+---------------------------+--------------------------------------------------+---------------------+
-| Method                    | Use Case                                         | Security Level      |
-+===========================+==================================================+=====================+
-| CLI Authentication        | Local development with Salesforce CLI installed  | High                |
-+---------------------------+--------------------------------------------------+---------------------+
-| OAuth Username-Password   | Simple scripting with username/password          | Medium              |
-+---------------------------+--------------------------------------------------+---------------------+
-| OAuth JWT Bearer          | Server-to-server integration                     | High                |
-+---------------------------+--------------------------------------------------+---------------------+
-| OAuth Client Credentials  | Service integration with client credentials      | Low                 |
-+---------------------------+--------------------------------------------------+---------------------+
-| SOAP Security Token       | Legacy applications needing security token auth  | Medium              |
-+---------------------------+--------------------------------------------------+---------------------+
-| SOAP IP Filtering         | Orgs with IP restrictions enabled                | Medium              |
-+---------------------------+--------------------------------------------------+---------------------+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - Method
+     - Use case
+   * - CLI Authentication
+     - Local development with Salesforce CLI installed
+   * - OAuth Username-Password
+     - Legacy scripts; prefer a headless integration flow for production
+   * - OAuth JWT Bearer
+     - Server-to-server integration with a signing key
+   * - OAuth Client Credentials
+     - Service integration as a configured Run As user
+   * - SOAP Security Token
+     - Legacy applications needing password and security-token authentication
+   * - SOAP IP Filtering
+     - Orgs with IP restrictions enabled
 
 Lazy Authentication (Auto-selection)
 ------------------------------------
@@ -87,6 +90,12 @@ OAuth 2.0 Authentication
 
 Salesforce Toolkit supports several OAuth 2.0 flows for different use cases:
 
+The table above is a starting point, not a guarantee of security. Use a dedicated
+integration identity, least-privilege permissions, protected secrets, and a
+rotation policy. OAuth scopes do not grant permissions the user lacks. Prefer an
+explicit login factory when the flow is known; ``lazy_login`` selects by the
+presence of credential fields, so extra fields can change its selection.
+
 Username-Password Flow
 ^^^^^^^^^^^^^^^^^^^^^^
 
@@ -142,10 +151,67 @@ This method:
 - Is ideal for automated applications and server-to-server integrations
 - Requires a connected app with a digital certificate
 
+Encrypted keys and reusable app credentials
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Install ``sf-toolkit[jwt]``. The factory accepts PKCS#8/traditional PEM,
+OpenSSH RSA private keys, or an already loaded cryptography ``RSAPrivateKey``.
+RSA keys must be at least 2048 bits; 3072 and 4096 bits are supported. Key
+material is the file contents, not a filename. Encrypted material takes
+``private_key_passphrase`` as bytes or text:
+
+.. code-block:: python
+
+   import os
+   from pathlib import Path
+   from sf_toolkit import SalesforceClient
+   from sf_toolkit.auth import public_key_auth_login
+
+   # The app/key may be shared; bind the exact Salesforce username explicitly.
+   login = public_key_auth_login(
+       username=os.environ["SF_USERNAME"],
+       consumer_key=os.environ["SF_CONSUMER_KEY"],
+       private_key=Path(os.environ["SF_JWT_KEY_FILE"]).read_bytes(),
+       private_key_passphrase=os.environ["SF_JWT_KEY_PASSPHRASE"],
+       domain="company--uat.sandbox.my.salesforce.com",
+   )
+   client = SalesforceClient(login=login, api_version=66)
+   try:
+       client.get("/services/oauth2/userinfo")
+   finally:
+       client.close()
+
+``lazy_login`` forwards ``private_key_passphrase`` too. Alternatively, use
+``sf_toolkit.auth.load_private_key(material, passphrase)`` and pass the returned
+RSA key object without a passphrase. Decrypted keys stay in memory and are not
+written to disk. Never log the input key, passphrase, or token.
+
+External Client App setup and certificate lifecycle
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In Salesforce External Client App Manager, enable OAuth, the ``api`` scope,
+and JWT Bearer Flow. Upload the **public certificate**, never the private key.
+Pre-authorize the integration user through the app policy and an assigned
+permission set. Use the Consumer Key as ``consumer_key``; JWT bearer does not
+need a Consumer Secret. Follow Salesforce's current setup guidance for your org:
+`External Client App authorization <https://developer.salesforce.com/docs/platform/sfdx-dev/guide/sfdx-dev-auth-eca.html>`_.
+
+The RSA key itself has no expiry, but its X.509 certificate does. Same-key
+certificate renewal extends certificate validity; it is **not private-key
+rotation**. Renew before expiration, rotate compromised/aging keys separately,
+and retain independent recovery access. The toolkit supplies Metadata API
+primitives, not a renewal scheduler or secret store. Some OAuth settings are
+not exposed through metadata, so preserving returned XML does not guarantee
+that updating it preserves every Salesforce security policy.
+
+After changing a certificate, verify with a **new client and no cached token**
+so success establishes a fresh JWT login. Use a separate connection name if
+the old client is still open; do not mutate a live client's credentials.
+
 Client Credentials Flow
 ^^^^^^^^^^^^^^^^^^^^^^^
 
-For service-to-service integration without a specific user context:
+For service-to-service integration as a designated Salesforce Run As user:
 
 .. code-block:: python
 
@@ -155,15 +221,28 @@ For service-to-service integration without a specific user context:
        login=client_credentials_flow_login(
            consumer_key="your_consumer_key",
            consumer_secret="your_consumer_secret",
-           domain="login"  # or your custom domain
+            domain="company.my.salesforce.com"
        )
    )
 
 This method:
 
-- Uses client credentials for authentication without a user context
-- Requires a connected app configured for the client credentials flow
+- Salesforce selects the user through the app's Run As policy, not a username parameter
+- Requires an External Client App (or existing Connected App) configured for client credentials
 - Is useful for background service integrations
+
+Use the org-specific **My Domain hostname**, not ``login.salesforce.com`` or
+``test.salesforce.com``. For a sandbox this commonly resembles
+``company--uat.sandbox.my.salesforce.com``. Pass only the hostname, without
+``https://`` or a path. JWT/password flows also accept ``login``/``test``
+shorthand where permitted by the org. Allow configuration changes to propagate
+before testing.
+
+For an External Client App, enable Client Credentials Flow in both OAuth
+Settings and Policies, configure the dedicated Run As integration user, and
+copy the Consumer Key/Secret into protected configuration. When using
+``lazy_login``, omit ``username``, ``password``, and ``private_key`` for this
+flow. Scopes and the Run As user's permissions must both permit the operation.
 
 SOAP Authentication
 -------------------

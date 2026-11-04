@@ -1,13 +1,20 @@
+from __future__ import annotations
+
 import base64
 from html import unescape
 from json import JSONDecodeError
 import time
 import warnings
+from typing import TYPE_CHECKING
 
 import httpx
 import jwt
 
 from sf_toolkit.exceptions import SalesforceAuthenticationFailed
+from .keys import load_private_key
+
+if TYPE_CHECKING:
+    from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 
 from .types import (
     AuthMissingResponse,
@@ -107,11 +114,21 @@ def client_credentials_flow_login(
 
 
 def public_key_auth_login(
-    username: str, consumer_key: str, private_key: bytes | str, domain: str = "login"
+    username: str,
+    consumer_key: str,
+    private_key: bytes | str | RSAPrivateKey,
+    domain: str = "login",
+    *,
+    private_key_passphrase: bytes | str | None = None,
 ) -> SalesforceLogin:
-    """Process OAuth 2.0 Public Key JWT Flow."""
+    """Process JWT bearer login with PEM/OpenSSH material or a loaded RSA key.
+
+    Install ``sf-toolkit[jwt]``. An encrypted key takes private_key_passphrase;
+    its decrypted representation is never serialized or written to disk.
+    """
 
     domain = domain.removesuffix(".salesforce.com")
+    signing_key = load_private_key(private_key, private_key_passphrase)
 
     def _token_login():
         return token_login(
@@ -125,7 +142,7 @@ def public_key_auth_login(
                         "aud": f"https://{domain}.salesforce.com",
                         "exp": int(time.time()) + 3600,
                     },
-                    private_key,
+                    signing_key,
                     algorithm="RS256",
                 ),
             },
@@ -144,6 +161,7 @@ def lazy_oauth_login(**kwargs):
             consumer_key=kwargs["consumer_key"],
             private_key=kwargs["private_key"],
             domain=kwargs.get("domain", "login"),
+            private_key_passphrase=kwargs.get("private_key_passphrase"),
         )
     elif "consumer_secret" in kwargs and "username" in kwargs and "password" in kwargs:
         # Password Flow

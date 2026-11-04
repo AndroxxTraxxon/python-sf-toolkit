@@ -5,8 +5,8 @@ from typing import Literal, NotRequired, TypedDict, Unpack
 from sf_toolkit.client import SalesforceClient
 
 
-from .base import ApiResource
 from ..data import fields
+from .metadata_soap import MetadataSoapResource
 
 
 class DeployMessage(fields.FieldConfigurableObject):
@@ -309,7 +309,7 @@ class DeployRequest(fields.FieldConfigurableObject):
         return type(self)(_connection=connection, **response.json())
 
 
-class MetadataResource(ApiResource):
+class MetadataResource(MetadataSoapResource):
     def deploy(
         self,
         archive_path: Path,

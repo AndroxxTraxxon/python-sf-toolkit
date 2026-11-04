@@ -469,3 +469,83 @@ async def test_async_respects_retry_after(monkeypatch):
 
     assert resp.status_code == 200
     assert sleeps == [3.0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize(
+    "error_type",
+    [
+        httpx.ReadTimeout,
+        httpx.ReadError,
+        httpx.WriteTimeout,
+        httpx.WriteError,
+        httpx.RemoteProtocolError,
+    ],
+)
+async def test_post_ambiguous_failures_are_not_retried(asynchronous, error_type):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        raise error_type("ambiguous write outcome", request=request)
+
+    if asynchronous:
+        async with httpx.AsyncClient(
+            transport=_make_async_transport(handler)
+        ) as client:
+            with pytest.raises(error_type):
+                await client.post("https://example.test/write")
+    else:
+        with httpx.Client(transport=_make_sync_transport(handler)) as client:
+            with pytest.raises(error_type):
+                client.post("https://example.test/write")
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("failure", ["connect", "status", "read"])
+async def test_no_replay_disables_all_transport_retries(asynchronous, failure):
+    from sf_toolkit import NO_REPLAY
+
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if failure == "connect":
+            raise httpx.ConnectError("connect", request=request)
+        if failure == "read":
+            raise httpx.ReadTimeout("read", request=request)
+        return httpx.Response(503)
+
+    if asynchronous:
+        async with httpx.AsyncClient(
+            transport=_make_async_transport(handler)
+        ) as client:
+            if failure == "status":
+                assert (
+                    await client.get(
+                        "https://example.test/x", extensions=NO_REPLAY.extensions
+                    )
+                ).status_code == 503
+            else:
+                with pytest.raises(httpx.TransportError):
+                    await client.get(
+                        "https://example.test/x", extensions=NO_REPLAY.extensions
+                    )
+    else:
+        with httpx.Client(transport=_make_sync_transport(handler)) as client:
+            if failure == "status":
+                assert (
+                    client.get(
+                        "https://example.test/x", extensions=NO_REPLAY.extensions
+                    ).status_code
+                    == 503
+                )
+            else:
+                with pytest.raises(httpx.TransportError):
+                    client.get(
+                        "https://example.test/x", extensions=NO_REPLAY.extensions
+                    )
+    assert len(calls) == 1

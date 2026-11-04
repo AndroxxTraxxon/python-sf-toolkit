@@ -4,6 +4,8 @@ import httpx
 
 from ..logger import getLogger
 from .types import SalesforceLogin, SalesforceToken, TokenRefreshCallback
+from .origins import SalesforceOriginError, https_origin, trusted_origin
+from ..request_policy import request_policy
 
 LOGGER = getLogger("auth")
 
@@ -18,16 +20,84 @@ class SalesforceAuth(httpx.Auth):
         login: SalesforceLogin | None = None,
         session_token: SalesforceToken | None = None,
         callback: TokenRefreshCallback | None = None,
+        allowed_resource_origins: typing.Iterable[str | httpx.URL] = (),
     ):
         self.login = login
         self.token = session_token
         self.callback = callback
+        self.allowed_resource_origins = frozenset(
+            trusted_origin(url) for url in allowed_resource_origins
+        )
+
+    def check_resource_url(self, url: httpx.URL | str) -> None:
+        """Fence resource credentials; login exchanges use their own endpoints."""
+        if self.token is None:
+            raise SalesforceOriginError("A Salesforce session is required")
+        expected = https_origin(self.token.instance)
+        actual = https_origin(url)
+        if actual != expected and actual not in self.allowed_resource_origins:
+            raise SalesforceOriginError(
+                "Refusing authenticated request to an untrusted Salesforce origin"
+            )
+
+    def _authorize(self, request: httpx.Request) -> None:
+        self.check_resource_url(request.url)
+        assert self.token is not None
+        request.headers["Authorization"] = f"Bearer {self.token.token}"
+
+    @staticmethod
+    def _expired_session(response: httpx.Response) -> bool:
+        if response.status_code == 403:
+            return response.text == "Bad_OAuth_Token"
+        if response.status_code != 401:
+            return False
+        try:
+            errors = response.json()
+        except ValueError:
+            return False
+        return isinstance(errors, list) and any(
+            isinstance(error, dict)
+            and (error.get("errorCode") or error.get("errorDetails"))
+            == "INVALID_SESSION_ID"
+            for error in errors
+        )
+
+    def sync_auth_flow(self, request: httpx.Request):
+        flow = self.auth_flow(request)
+        try:
+            current = next(flow)
+            while True:
+                response = yield current
+                if current is not request or response.status_code in {401, 403}:
+                    response.read()
+                try:
+                    current = flow.send(response)
+                except StopIteration:
+                    return
+        finally:
+            flow.close()
+
+    async def async_auth_flow(self, request: httpx.Request):
+        flow = self.auth_flow(request)
+        try:
+            current = next(flow)
+            while True:
+                response = yield current
+                if current is not request or response.status_code in {401, 403}:
+                    await response.aread()
+                try:
+                    current = flow.send(response)
+                except StopIteration:
+                    return
+        finally:
+            flow.close()
 
     def auth_flow(
         self, request: httpx.Request
     ) -> typing.Generator[httpx.Request, httpx.Response, None]:
         new_token: SalesforceToken
-        if self.token is None or request.url.is_relative_url:
+        policy = request_policy(request)
+        if self.token is None:
             assert self.login is not None, "No login method provided"
             try:
                 login_flow = self.login()
@@ -53,18 +123,9 @@ class SalesforceAuth(httpx.Auth):
             request.url = self.token.instance.copy_with(raw_path=absolute_url)
             request._prepare({**request.headers})
 
-        request.headers["Authorization"] = f"Bearer {self.token.token}"
+        self._authorize(request)
         response = yield request
-        if (
-            response.status_code == 401
-            and self.login
-            and response.json()[0]["errorDetails"] == "INVALID_SESSION_ID"
-        ) or (
-            response.status_code == 403
-            and self.login
-            and response.read()
-            and response.text == "Bad_OAuth_Token"
-        ):
+        if policy.allow_auth_replay and self.login and self._expired_session(response):
             try:
                 login_flow = self.login()
                 login_request = next(login_flow)
@@ -81,5 +142,5 @@ class SalesforceAuth(httpx.Auth):
                 if self.callback is not None:
                     self.callback(new_token)
 
-            request.headers["Authorization"] = f"Bearer {self.token.token}"
+            self._authorize(request)
             response = yield request

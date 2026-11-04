@@ -91,6 +91,12 @@ Exceptions
 Utilities
 ---------
 
+.. automodule:: sf_toolkit.request_policy
+   :members:
+
+.. automodule:: sf_toolkit.resources.metadata_soap
+   :members:
+
 .. automodule:: sf_toolkit.formatting
    :members:
    :undoc-members:

@@ -280,6 +280,10 @@ def test_public_key_auth_login():
     with (
         patch("sf_toolkit.auth.login_oauth.token_login") as mock_token_login,
         patch("sf_toolkit.auth.login_oauth.jwt.encode") as mock_jwt_encode,
+        patch(
+            "sf_toolkit.auth.login_oauth.load_private_key",
+            side_effect=lambda key, _: key,
+        ),
     ):
         # Setup mock JWT encoded output
         mock_jwt_encode.return_value = "mock.jwt.token"
@@ -362,6 +366,7 @@ def test_lazy_oauth_login_public_key():
             consumer_key="test_consumer_key",
             private_key="test_private_key",
             domain="test",
+            private_key_passphrase=None,
         )
 
         # Verify the correct login method was called
@@ -370,6 +375,7 @@ def test_lazy_oauth_login_public_key():
             consumer_key="test_consumer_key",
             private_key="test_private_key",
             domain="test",
+            private_key_passphrase=None,
         )
 
         assert result == "mock_login_function"
