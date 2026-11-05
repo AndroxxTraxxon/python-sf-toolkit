@@ -91,6 +91,12 @@ Exceptions
 Utilities
 ---------
 
+.. automodule:: sf_toolkit.json_data
+   :members:
+
+.. automodule:: sf_toolkit.serialization
+   :members:
+
 .. automodule:: sf_toolkit.request_policy
    :members:
 

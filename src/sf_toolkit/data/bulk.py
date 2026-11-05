@@ -880,7 +880,7 @@ class ResultPage(Generic[_SO]):
         self._iter_index = 0
         return self
 
-    async def __aiter__(self):
+    def __aiter__(self):
         self._iter_index = 0
         return self
 
@@ -940,6 +940,8 @@ class ResultPage(Generic[_SO]):
         """
         Fetch and parse the CSV payload for this result page (asynchronous).
         """
+        if self._records is not None:
+            return self._records
         async_conn = AsyncSalesforceClient.get_connection(self._connection)
         response = await async_conn.get(
             self._url,
@@ -987,6 +989,7 @@ class ResultPage(Generic[_SO]):
             sobject_type=self._sobject_type,
             url=self._url.copy_set_param("locator", self.next_page_locator),
             column_delimiter=self._column_delimiter,
+            line_ending=self._line_ending,
         )
         _ = next_page.fetch()
         return next_page
@@ -1060,7 +1063,10 @@ class BulkQueryResult(
 
     @property
     def done(self) -> bool:
-        return self.pages[-1].next_page_locator is None
+        return (
+            self.pages[-1]._records is not None
+            and self.pages[-1].next_page_locator is None
+        )
 
     def as_list(self) -> SObjectList[_SO]:
         """
@@ -1082,42 +1088,47 @@ class BulkQueryResult(
             sobject_type=self._sobject_type,
             url=self.url.copy_set_param("locator", locator),
             column_delimiter=self._column_delimiter,
+            line_ending=self._line_ending,
         )
         _ = await page.fetch_async()
         return page
 
     @override
     def __next__(self) -> _SO:
-        try:
-            return next(self.pages[self._page_index])
-        except StopIteration:
-            # Page finished, Move to the next page
-            self._page_index += 1
-            if self._page_index >= len(self.pages):
-                # No more pages loaded, try to fetch more
-                _next_page = self.pages[-1].next_page()
-                if _next_page is not None:
-                    self.pages.append(_next_page)
-                else:
+        while True:
+            page = self.pages[self._page_index]
+            records = page.fetch()
+            if self._record_index < len(records):
+                record = records[self._record_index]
+                self._record_index += 1
+                return record
+            if not page.next_page_locator:
+                raise StopIteration
+            if self._page_index >= len(self.pages) - 1:
+                next_page = page.next_page()
+                if next_page is None:
                     raise StopIteration
-
-            return next(self.pages[self._page_index])
+                self.pages.append(next_page)
+            self._page_index += 1
+            self._record_index = 0
 
     @override
     async def __anext__(self) -> _SO:
-        try:
-            return await anext(self.pages[self._page_index])
-        except StopIteration:
-            # Page finished, Move to the next page
+        while True:
+            page = self.pages[self._page_index]
+            records = await page.fetch_async()
+            if self._record_index < len(records):
+                record = records[self._record_index]
+                self._record_index += 1
+                return record
+            if not page.next_page_locator:
+                raise StopAsyncIteration
+            if self._page_index >= len(self.pages) - 1:
+                next_page = await self._fetch_page(page.next_page_locator)
+                if self._page_index >= len(self.pages) - 1:
+                    self.pages.append(next_page)
             self._page_index += 1
-            if self._page_index >= len(self.pages):
-                # No more pages loaded, try to fetch more
-                if _next_page := self.pages[-1].next_page():
-                    self.pages.append(_next_page)
-                else:
-                    raise StopIteration
-
-            return await anext(self.pages[self._page_index])
+            self._record_index = 0
 
 
 class BulkApiQueryJob(FieldConfigurableObject, Generic[_SO]):

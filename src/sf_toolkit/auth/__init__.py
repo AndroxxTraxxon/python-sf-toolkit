@@ -1,5 +1,5 @@
 from ._httpx import SalesforceAuth
-from .origins import SalesforceOriginError
+from .origins import SalesforceIdentityError, SalesforceOriginError
 from .keys import load_private_key
 from .types import SalesforceLogin, SalesforceToken, TokenRefreshCallback
 from .login_lazy import lazy_login
@@ -20,6 +20,7 @@ from .login_oauth import (
 __all__ = [
     "SalesforceAuth",
     "SalesforceOriginError",
+    "SalesforceIdentityError",
     "load_private_key",
     "SalesforceLogin",
     "SalesforceToken",

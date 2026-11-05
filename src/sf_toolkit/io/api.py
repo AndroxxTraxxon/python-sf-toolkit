@@ -727,25 +727,25 @@ async def fetch_list_async(
     | None = None,
 ) -> "SObjectList[_sObject]":
     sf_client = resolve_async_client(cls, sf_client)
-    async with sf_client:
-        tasks = [
-            sf_client.post(
-                sf_client.composite_sobjects_url(cls.attributes.type),
-                json={"ids": chunk, "fields": query_fields(cls)},
-            )
-            for chunk in chunked(ids, 2000)
-        ]
-        records: SObjectList[_sObject] = SObjectList(
-            (  # type: ignore
-                cls(**record)
-                for response in (
-                    await run_concurrently(concurrency, tasks, on_chunk_received)
-                )
-                for record in response.json()
-            ),
-            connection=cls.attributes.connection,
+    # Like the other CRUD helpers, borrow the resolved client. Its owner is
+    # responsible for entering/closing it, including on request failures.
+    tasks = [
+        sf_client.post(
+            sf_client.composite_sobjects_url(cls.attributes.type),
+            json={"ids": chunk, "fields": query_fields(cls)},
         )
-        return records
+        for chunk in chunked(ids, 2000)
+    ]
+    return SObjectList(
+        (
+            cls(**record)
+            for response in await run_concurrently(
+                concurrency, tasks, on_chunk_received
+            )
+            for record in response.json()
+        ),
+        connection=sf_client.connection_name,
+    )
 
 
 def sobject_describe(cls: type[_sObject]):

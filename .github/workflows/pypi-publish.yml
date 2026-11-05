@@ -30,7 +30,7 @@ jobs:
       - name: Install Poetry
         run: |
           python -m pip install --upgrade pip
-          pip install poetry
+          pip install poetry==2.2.1
           poetry install
 
       - name: Build package

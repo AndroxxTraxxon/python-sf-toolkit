@@ -71,6 +71,63 @@ Picklist option lists are passed using the ``options`` keyword:
        Rating = PicklistField(options=["Hot", "Warm", "Cold"])
        Categories__c = MultiPicklistField(options=["A", "B", "C"])
 
+Automatic hydration and validation
+----------------------------------
+
+Selecting a model selects its field schema. Construction, ``fetch``/``fetch_async``,
+and model-based queries automatically convert and validate declared fields before
+returning records. This is recursive for references and model lists; callers do
+not need a separate conversion step.
+
+.. code-block:: python
+
+   from datetime import date, datetime
+   from sf_toolkit import SObject
+   from sf_toolkit.data.fields import (
+       DateField, DateTimeField, MultiPicklistField, ReferenceField, ListField,
+   )
+
+   class Contact(SObject):
+       Birthdate = DateField()
+       CreatedDate = DateTimeField()
+       Tags__c = MultiPicklistField(options=["A", "B"])
+
+   class Account(SObject):
+       PrimaryContact__r = ReferenceField(py_type=Contact)
+       Contacts = ListField(Contact)
+
+   contact_data = {
+       "Birthdate": "1990-04-12",
+       "CreatedDate": "2026-11-05T12:34:56.000Z",
+       "Tags__c": "A;B",
+   }
+   account = Account(
+       PrimaryContact__r=contact_data,
+       Contacts={"records": [contact_data], "done": True, "totalSize": 1},
+   )
+   assert isinstance(account.PrimaryContact__r, Contact)
+   assert account.PrimaryContact__r.Birthdate == date(1990, 4, 12)
+   assert isinstance(account.Contacts[0].CreatedDate, datetime)
+   assert account.Contacts[0].Tags__c.values == ["A", "B"]
+
+Malformed declared dates, invalid configured multipicklist selections, and wrong
+reference/member types raise during construction. Field types retain their
+documented conversion rules; automatic validation does not mean every field
+rejects all coercion. ``ListField`` also hydrates members of non-SObject
+``FieldConfigurableObject`` subclasses by default.
+
+Non-strict models capture undeclared fields without coercing their contents and
+warn that those fields are not declared. Unknown data can be included in explicit
+audit snapshots without adding it to API writes; see :doc:`snapshots`. A strict
+model instead rejects unknown fields. Absent and explicit-null values remain
+distinct in stored field values and normal write serialization, even though
+attribute access returns ``None`` for either.
+
+Schema-less access remains available through ``response.json()`` on a low-level
+client response, ``RawField`` for a declared passthrough field, or
+``ListField(..., typed_items=False)`` for explicitly untyped list members.
+Those escape hatches do not change the default behavior of model-based APIs.
+
 Field Flags
 -----------
 
@@ -108,11 +165,14 @@ Passing a static default:
 .. code-block:: python
 
    from sf_toolkit.data.fields import (
-       TextField, CheckboxField, PicklistField, MultiPicklistField,
+       IdField, TextField, CheckboxField, PicklistField, MultiPicklistField,
    )
 
    class Account(SObject, api_name="Account"):
+       Id = IdField()
        Name = TextField()
+       Industry = TextField()
+       ExternalId__c = TextField()
        Active__c = CheckboxField(default=True)
        Rating = PicklistField(options=["Hot", "Warm", "Cold"], default="Cold")
        Categories__c = MultiPicklistField(
@@ -130,9 +190,10 @@ Using a callable default (evaluated per instance):
 .. code-block:: python
 
    from datetime import date, datetime
-   from sf_toolkit.data.fields import DateField, DateTimeField, PicklistField
+   from sf_toolkit.data.fields import DateField, DateTimeField, PicklistField, TextField
 
    class Task(SObject, api_name="Task"):
+       Subject = TextField()
        DueDate__c = DateField(default=date.today)        # called for each new instance
        CreatedMarker__c = DateTimeField(default=datetime.utcnow)
 
@@ -148,6 +209,10 @@ Notes:
 * The default is only applied if the field is not supplied when constructing the instance.
 * Callables (functions taking no arguments) are supported and invoked once per instance creation.
 * Defaults must pass field validation (e.g., picklist values must be in the allowed set).
+* Multipicklist defaults accept a selection list, semicolon-delimited text, or
+  ``MultiPicklistValue``. Each record receives its own hydrated selections.
+  Runtime assignment remains semicolon-delimited text or ``MultiPicklistValue``;
+  a callable default can return either of those forms.
 
 CRUD Operations
 ---------------

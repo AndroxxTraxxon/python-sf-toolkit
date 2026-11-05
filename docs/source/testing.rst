@@ -1,6 +1,31 @@
 Live scratch-org tests
 ======================
 
+Offline documentation and contract checks
+-----------------------------------------
+
+The normal, credential-free test suite includes
+``tests/test_documentation_examples.py`` and ``tests/test_documented_contracts.py``.
+It compiles Python blocks in the README and documentation plus the scripts under
+``examples/``, checks toolkit imports, and executes selected complete examples and
+fragments against in-memory HTTPX transports. CLI authentication is replaced with
+synthetic tokens, and live sockets/process execution are blocked in those example
+tests. The same checks run in public CI as part of the ordinary test suite.
+
+.. code-block:: bash
+
+   .venv/bin/python -m pytest tests/ -m 'not integration' --no-cov -q
+
+Executed examples cover sync/async clients, model hydration/defaults, query
+construction and result copies, and multipage Bulk Query streaming. Separate
+contract tests cover pagination failures and caller-owned client reuse. Syntax
+and mocked execution do not establish Salesforce acceptance, permissions, or
+org-specific schemas for every snippet. Live checks below remain explicitly
+opt-in and require authorization before provisioning resources.
+
+Scratch-org acceptance suite
+----------------------------
+
 The scratch-org acceptance suite uses your authenticated Salesforce CLI Dev Hub
 to create a **new one-day Developer scratch org**, deploy disposable test
 components, and delete the org at session teardown. It never uses the default

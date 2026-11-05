@@ -26,12 +26,13 @@ When working with large numbers of records:
 
 .. code-block:: python
 
-   from sf_toolkit.io import fetch_list_async
+   from sf_toolkit.io import fetch_list, fetch_list_async
 
    # Fetch many records efficiently
    accounts = await fetch_list_async(
        Account,
-       "001xx", "001yy", "001zz",  # Many IDs
+       *account_ids,  # Caller-supplied Salesforce IDs
+       sf_client=async_client,
        concurrency=5,  # Process in parallel
    )
 
@@ -39,11 +40,19 @@ When working with large numbers of records:
    def on_chunk_processed(response):
        print(f"Processed chunk with {len(response.json())} records")
 
-   accounts = Account.list(
+   accounts = fetch_list(
+       Account,
        *many_ids,
-       concurrency=5,
+       sf_client=sync_client,
        on_chunk_received=on_chunk_processed
    )
+
+These are fragments for an existing ``Account`` model and caller-owned clients.
+Use ``fetch_list`` with a synchronous client, or await ``fetch_list_async`` inside
+an async function with an asynchronous client. The async helper borrows its
+client without entering or closing it; keep the surrounding ``async with`` open
+for all operations. Concurrency applies to async request batches, not individual
+records within one composite request.
 
 Error Handling
 --------------
@@ -100,9 +109,13 @@ You can create custom field types for specialized behavior:
            self.precision = precision
 
        def format(self, value):
+           if value is None:
+               return None
            return float(round(value, self.precision))
 
        def revive(self, value):
+           if value is None:
+               return None
            if isinstance(value, (int, float)):
                return decimal.Decimal(str(value))
            return decimal.Decimal(value)

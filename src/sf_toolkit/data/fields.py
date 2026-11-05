@@ -68,14 +68,17 @@ class FieldConfigurableObject:
 
     _values: dict[str, typing.Any]
     _dirty_fields: set[str]
+    _unknown_fields: dict[str, typing.Any]
 
     def __init__(
         self,
+        /,
         **field_values: typing.Any,
     ):
         self._values = {}
         _fields = object_fields(type(self))
         self._dirty_fields = set()
+        self._unknown_fields = {}
         for field, value in field_values.items():
             if field not in _fields:
                 message = f"Field {field} not defined for {type(self).__qualname__}"
@@ -83,6 +86,8 @@ class FieldConfigurableObject:
                     raise KeyError(message)
                 else:
                     warnings.warn(message)
+                    self._unknown_fields[field] = value
+                    continue
             setattr(self, field, value)
         for field_name, field in _fields.items():
             if (
@@ -99,6 +104,34 @@ class FieldConfigurableObject:
                     _default = field.default()
                 setattr(self, field_name, _default)
         dirty_fields(self).clear()
+
+    @classmethod
+    def _from_mapping(cls, values, /, **constructor_args):
+        """Hydrate response data separately from trusted constructor controls.
+
+        Ordinary models retain their constructor behavior. Models with reserved
+        constructor arguments can override this to keep provider keys as data.
+        """
+        return cls(**values, **constructor_args)
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        captured = self.__dict__.get("_unknown_fields", {})
+        if name in captured:
+            return captured[name]
+        raise AttributeError(name)
+
+    def __setattr__(self, name, value):
+        captured = self.__dict__.get("_unknown_fields", {})
+        if (
+            not name.startswith("_")
+            and name in captured
+            and name not in object_fields(type(self))
+        ):
+            captured[name] = value
+            return
+        object.__setattr__(self, name, value)
 
     def __init_subclass__(cls, strict_fields: bool = False) -> None:
         cls_fields = object_fields(cls)
@@ -426,6 +459,16 @@ class PicklistField(TextField):
             )
 
 
+class _MultiPicklistProps(typing.TypedDict):
+    default: typing.NotRequired[
+        MultiPicklistValue
+        | str
+        | list[str]
+        | typing.Callable[[], MultiPicklistValue | str]
+        | None
+    ]
+
+
 class MultiPicklistField(Field[MultiPicklistValue]):
     """
     A field to contain text values (optionally more than one)
@@ -438,35 +481,50 @@ class MultiPicklistField(Field[MultiPicklistValue]):
         self,
         *flags: FieldFlag,
         options: list[str] | None = None,
-        **props: typing.Unpack[FieldProps[MultiPicklistValue]],
+        **props: typing.Unpack[_MultiPicklistProps],
     ):
-        super().__init__(*flags, py_type=MultiPicklistValue, **props)
-        if (default_value := props.get("default", None)) is not None:
-            if isinstance(default_value, str):
-                default_value = props["default"] = MultiPicklistValue(default_value)
-            if options and isinstance(default_value, MultiPicklistValue):
-                for value in default_value.values:
-                    if value not in options:
-                        raise ValueError(
-                            (
-                                f"Default value '{value}' is not in configured values for field"
-                                f" {self._name}"
-                            )
-                        )
-
+        default_value = props.get("default")
+        if default_value is not None and not callable(default_value):
+            # Defaults may be configured as selections; runtime assignments
+            # retain the existing semicolon-delimited text interface.
+            if isinstance(default_value, list):
+                default_value = ";".join(default_value)
+            if not isinstance(default_value, str):
+                raise TypeError(
+                    "Multipicklist defaults must be text or a list of selections"
+                )
+            default_value = MultiPicklistValue(str(default_value))
+        super().__init__(*flags, py_type=MultiPicklistValue, default=default_value)
         self._options_ = options or []
+        if self.default is not None and not callable(self.default):
+            self.validate(self.default)
 
     @override
-    def revive(self, value: str):
-        return MultiPicklistValue(value)
+    def revive(self, value: str | MultiPicklistValue | None):
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise TypeError("Multipicklist values must be semicolon-delimited text")
+        return MultiPicklistValue(str(value))
 
     @override
-    def validate(self, value: MultiPicklistValue):
+    def validate(self, value: MultiPicklistValue | None):
+        if value is None:
+            return
+        super().validate(value)
         for item in value.values:
             if self._options_ and item not in self._options_:
                 raise ValueError(
                     f"Selection '{item}' is not in configured values for {self._name}"
                 )
+
+    def format(self, value: MultiPicklistValue | None):
+        if value is None:
+            return None
+        # JSON encoders see a str subclass's original bytes, not __str__.
+        # Format explicitly so edits to .values are reflected in API payloads.
+        self.validate(value)
+        return str(value)
 
 
 class NumberField(Field[float]):
@@ -512,6 +570,15 @@ class CheckboxField(Field[bool]):
         if isinstance(value, str):
             return value.lower() in self._truthy_values
         return bool(value)
+
+
+class StrictBooleanField(CheckboxField):
+    """JSON boolean validation without coercing strings/numbers into truth."""
+
+    def revive(self, value: typing.Any):
+        if value is not None and not isinstance(value, bool):
+            raise TypeError("Expected a JSON boolean")
+        return value
 
 
 class DateField(Field[datetime.date]):
@@ -612,6 +679,8 @@ class ReferenceField(Field[_FCO_Type]):
         if isinstance(value, self._py_type):
             return value
         if isinstance(value, dict):
+            if issubclass(self._py_type, FieldConfigurableObject):
+                return self._py_type._from_mapping(value)
             return self._py_type(**value)
         return value
 
@@ -629,7 +698,9 @@ class ReferenceField(Field[_FCO_Type]):
 class ListField(Field[list[_FCO_Type]]):
     """
     A field to contain a nested list of field configurable object,
-    typically represented in Salesforce as a lookup or master-detail relationship
+    typically represented in Salesforce as a lookup or master-detail relationship.
+    Declared model members hydrate and validate automatically; typed_items=False
+    explicitly leaves list members untyped.
     """
 
     _nested_type: type[_FCO_Type | typing.Any]
@@ -638,9 +709,11 @@ class ListField(Field[list[_FCO_Type]]):
         self,
         item_type: type[_FCO_Type | typing.Any],
         *flags: FieldFlag,
+        typed_items: bool = True,
         **props: typing.Unpack[FieldProps[list[_FCO_Type]]],
     ):
         self._nested_type = item_type
+        self._typed_items = typed_items
         super().__init__(*flags, py_type=list, **props)
 
         try:
@@ -657,31 +730,69 @@ class ListField(Field[list[_FCO_Type]]):
     ):  # type: ignore
         if value is None:
             return None
-        if isinstance(value, SObjectList):
+        if not self._typed_items:
+            super().validate(value)
+            return value
+        if (
+            isinstance(value, SObjectList)
+            and issubclass(self._nested_type, SObject)
+            and all(isinstance(item, self._nested_type) for item in value)
+        ):
             return value
         if isinstance(value, list):
             if issubclass(self._nested_type, SObject):
                 return SObjectList(  # type: ignore
                     (
-                        self._nested_type(**object_values(item))
+                        item
+                        if isinstance(item, self._nested_type)
+                        else self._nested_type(**object_values(item))
                         if isinstance(item, FieldConfigurableObject)
-                        else self._nested_type(**item)
+                        else self._nested_type._from_mapping(item)
                         for item in value
                     )
                 )  # type: ignore
             else:
+                if issubclass(self._nested_type, FieldConfigurableObject):
+                    result = []
+                    for item in value:
+                        if isinstance(item, dict):
+                            item = self._nested_type._from_mapping(item)
+                        if not isinstance(item, self._nested_type):
+                            raise TypeError(
+                                f"Expected {self._nested_type.__name__} or a JSON object "
+                                f"for members of {self._name}, got {type(item).__name__}"
+                            )
+                        result.append(item)
+                    return result
                 return value
         if isinstance(value, dict):
             # assume the dict is a QueryResult-formatted dictionary
 
             if issubclass(self._nested_type, SObject):
                 return SObjectList(
-                    [self._nested_type(**item) for item in value["records"]]
+                    [self._nested_type._from_mapping(item) for item in value["records"]]
                 )  # type: ignore
-            return list(value.items())
         raise TypeError(
             f"Unexpected type {type(value)} for {type(self).__name__}[{self._nested_type.__name__}]"
         )
+
+    def format(self, value):
+        if value is None:
+            return None
+        result = []
+        for item in value:
+            # Even an explicitly untyped receive path must use the declared
+            # schema when formatting model members for API writes.
+            if isinstance(item, dict) and issubclass(
+                self._nested_type, FieldConfigurableObject
+            ):
+                item = self._nested_type._from_mapping(item)
+            result.append(
+                serialize_object(item)
+                if isinstance(item, FieldConfigurableObject)
+                else item
+            )
+        return result
 
 
 class BlobData:

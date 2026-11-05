@@ -7,6 +7,10 @@ class SalesforceOriginError(ValueError):
     """A resource request would disclose credentials to an untrusted origin."""
 
 
+class SalesforceIdentityError(ValueError):
+    """A verified renewal changed an already established org or user identity."""
+
+
 def https_origin(url: httpx.URL | str) -> tuple[str, str, int]:
     url = httpx.URL(url)
     if url.scheme != "https" or not url.host or url.userinfo:

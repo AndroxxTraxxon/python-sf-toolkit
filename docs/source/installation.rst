@@ -47,9 +47,12 @@ Or with Poetry:
 
    git clone https://github.com/AndroxxTraxxon/python-sf-toolkit.git
    cd python-sf-toolkit
-    poetry install --with dev --extras jwt
+   poetry install --with dev --extras jwt
 
 For a runtime-only install without the crypto stack, use ``poetry install --only
 main``. Add ``--extras jwt`` for JWT support. Regression tests check both lockfile
 markers and Poetry's no-re-resolve installation plan; the latter runs when the
 Poetry build tool is installed (as it is in public CI).
+
+CI pins Poetry 2.2.1 so the lockfile installation-planning regressions use the
+tested installer API rather than an unrelated future internal API change.

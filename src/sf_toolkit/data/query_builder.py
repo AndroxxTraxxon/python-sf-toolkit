@@ -240,7 +240,7 @@ class QueryResult(Generic[_SObject]):
     total_size: int
     batch_index: int = 0
     record_index: int = 0
-    _async_tasks: list[Task[QueryResultBatch[_SObject]]] | None
+    _async_tasks: list[Task[QueryResultBatch[_SObject]]]
 
     def __init__(
         self,
@@ -249,7 +249,7 @@ class QueryResult(Generic[_SObject]):
     ):
         self.batches = batches
         self.total_size = batches[0].totalSize
-        self._async_tasks = _async_tasks
+        self._async_tasks = _async_tasks if _async_tasks is not None else []
 
     def copy(self) -> "QueryResult[_SObject]":
         """Perform a shallow copy of the QueryResult object."""
@@ -259,9 +259,6 @@ class QueryResult(Generic[_SObject]):
         return self.copy()
 
     def __aiter__(self) -> AsyncIterator[_SObject]:
-        if not self.done:
-            self.schedule_async_tasks()
-
         return self.copy()
 
     def __len__(self):
@@ -269,17 +266,13 @@ class QueryResult(Generic[_SObject]):
 
     @property
     def done(self):
-        return self.batches[self.batch_index].done
+        return self.batches[-1].done
 
     def as_list(self) -> SObjectList[_SObject]:
-        return SObjectList(
-            self, connection=self.batches[0]._sobject_type.attributes.connection
-        )
+        return SObjectList(self, connection=self.batches[0]._connection)
 
     async def as_list_async(self) -> SObjectList[_SObject]:
-        return await SObjectList.async_init(
-            self, self.batches[0]._sobject_type.attributes.connection
-        )
+        return await SObjectList.async_init(self, self.batches[0]._connection)
 
     async def _fetch_query_locator_batch(self, query_locator_url: str):
         connection = AsyncSalesforceClient.get_connection(self.batches[0]._connection)
@@ -291,48 +284,51 @@ class QueryResult(Generic[_SObject]):
         )
 
     def schedule_async_tasks(self):
-        assert self.batches[0].nextRecordsUrl is not None, (
-            "Cannot iterate with no query locator"
-        )
-        url_root, _ = self.batches[0].nextRecordsUrl.rsplit("-", maxsplit=1)
-        batch_size = len(self.batches[0].records)
-        fetched_record_count = batch_size * self.batch_index
-        self._async_tasks = [
-            create_task(self._fetch_query_locator_batch(f"{url_root}-{index}"))
-            for index in range(fetched_record_count, len(self), batch_size)
-        ]
+        """Schedule the next provider-supplied locator, shared by result copies.
+
+        Do not guess locator offsets or launch unbounded read-ahead requests.
+        Normal iteration schedules only when the next page is needed, so an
+        early break leaves no background requests behind.
+        """
+        if not self.batches[-1].done and not self._async_tasks:
+            self._async_tasks.append(create_task(self.batches[-1].query_more_async()))
 
     def __next__(self) -> _SObject:
-        try:
-            return self.batches[self.batch_index].records[self.record_index]
-        except IndexError:
-            if self.done:
+        while True:
+            batch = self.batches[self.batch_index]
+            if self.record_index < len(batch.records):
+                record = batch.records[self.record_index]
+                self.record_index += 1
+                return record
+            if batch.done:
                 raise StopIteration
             if self.batch_index >= (len(self.batches) - 1):
-                self.batches.append(self.batches[self.batch_index].query_more())
+                self.batches.append(batch.query_more())
             self.batch_index += 1
             self.record_index = 0
-            return self.batches[self.batch_index].records[self.record_index]
-        finally:
-            self.record_index += 1
 
     async def __anext__(self) -> _SObject:
-        try:
-            return self.batches[self.batch_index].records[self.record_index]
-        except IndexError:
-            if self.done:
+        while True:
+            batch = self.batches[self.batch_index]
+            if self.record_index < len(batch.records):
+                record = batch.records[self.record_index]
+                self.record_index += 1
+                return record
+            if batch.done:
                 raise StopAsyncIteration
-            if self._async_tasks:
-                self.batches.append(await self._async_tasks.pop(0))
-                if not self._async_tasks:
-                    self._async_tasks = None
-            elif self.batch_index >= (len(self.batches) - 1):
-                self.batches.append(await self.batches[-1].query_more_async())
+            if self.batch_index >= len(self.batches) - 1:
+                self.schedule_async_tasks()
+                task = self._async_tasks[0]
+                try:
+                    next_batch = await task
+                    # Other iterators may have awaited this same page.
+                    if self.batch_index >= len(self.batches) - 1:
+                        self.batches.append(next_batch)
+                finally:
+                    if self._async_tasks and self._async_tasks[0] is task:
+                        self._async_tasks.pop(0)
             self.batch_index += 1
             self.record_index = 0
-            return self.batches[self.batch_index].records[self.record_index]
-        finally:
-            self.record_index += 1
 
 
 class SoqlQuery(Generic[_SObject]):
@@ -736,6 +732,11 @@ class SoqlQuery(Generic[_SObject]):
 
     def __iter__(self):
         return self.execute()
+
+    async def __aiter__(self) -> AsyncIterator[_SObject]:
+        result = await self.execute_async()
+        async for record in result:
+            yield record
 
 
 def select(

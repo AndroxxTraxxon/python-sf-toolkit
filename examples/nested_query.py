@@ -17,7 +17,7 @@ FROM Account
 
 from sf_toolkit import SalesforceClient, lazy_login, SObject
 from sf_toolkit.data import IdField, select
-from sf_toolkit.data.fields import IntField, ListField, TextField, PicklistField
+from sf_toolkit.data.fields import IntField, ListField, TextField
 
 
 # Define SObject schema types using library
@@ -51,7 +51,7 @@ class Account(SObject):
 
 print(select(Account).where(Id__in="SELECT AccountId FROM Contact"))
 
-with SalesforceClient(login=lazy_login(sf_cli_alias=True)):
+with SalesforceClient(login=lazy_login(sf_cli_alias=None)):
     # The query object will be automatically converted to SOQL syntax
     query = select(Account).where(Id__in="SELECT AccountId FROM Contact")
     print(query)

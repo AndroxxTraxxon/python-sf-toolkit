@@ -17,7 +17,7 @@ FROM Account
 
 from sf_toolkit import SalesforceClient, lazy_login, SObject
 from sf_toolkit.data import IdField, select
-from sf_toolkit.data.fields import IntField, ListField, TextField, PicklistField
+from sf_toolkit.data.fields import IntField, ListField, TextField
 
 
 # Define SObject schema types using library
@@ -51,12 +51,17 @@ class Account(SObject):
 
 print(select(Account).where(Id__in="SELECT AccountId FROM Contact"))
 
-with SalesforceClient(login=lazy_login(sf_cli_alias=True)):
+with SalesforceClient(login=lazy_login(sf_cli_alias=None)):
     # The query object will be automatically converted to SOQL syntax
     query = select(Account).where(Id__in="SELECT AccountId FROM Contact")
     print(query)
     for record in query:
         print(record.Name, [contact.LastName for contact in record.Contacts], sep=" | ")
 
+    # Bulk Query does not support this nested child-relationship projection.
+    # Demonstrate it with the same Account API name and scalar fields only.
+    class AccountSummary(SObject, api_name="Account"):
+        Name = TextField()
 
-for record in select(Account).execute_bulk():
+    for record in select(AccountSummary).execute_bulk():
+        print(record.Name)

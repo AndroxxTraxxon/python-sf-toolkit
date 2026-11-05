@@ -40,8 +40,16 @@ def test_client_context_manager(mocker):
     }
 
     # Set up mock responses
-    mock_response_userinfo = mocker.Mock()
-    mock_response_userinfo.json.return_value = mock_userinfo
+    mock_response_userinfo = httpx.Response(
+        200,
+        json=mock_userinfo,
+        request=httpx.Request(
+            "GET",
+            "https://test.salesforce.com/services/oauth2/userinfo",
+            headers={"Authorization": "Bearer mock_access_token"},
+            extensions={"sf_toolkit.session_revision": 0},
+        ),
+    )
 
     mock_response_versions = mocker.Mock()
     mock_response_versions.headers.get.return_value = None

@@ -7,6 +7,8 @@ A modern, Pythonic interface to Salesforce APIs.
 - Clean, intuitive API design
 - Both synchronous and asynchronous client support
 - Simple SObject modeling using Python classes
+- Automatic field validation and recursive hydration of dates, multipicklists,
+  relationships, and nested models, while retaining unfamiliar response fields
 - Powerful query builder for SOQL queries
 - Efficient batch operations
 - Automatic session management and token refresh

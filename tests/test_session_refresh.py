@@ -17,6 +17,7 @@ from sf_toolkit.resources.metadata_soap import (
     MetadataRecord,
     MetadataSoapFault,
 )
+from tests.userinfo_fixture import userinfo_payload
 
 
 async def resolve(value):
@@ -65,7 +66,7 @@ async def test_explicit_refresh_recovers_without_automatic_write_replay(
         if request.url.host == "login.example":
             return httpx.Response(200, json={})
         if request.headers["Authorization"] == "Bearer fresh":
-            return httpx.Response(200, json={})
+            return httpx.Response(200, json=userinfo_payload())
         return httpx.Response(401, json=[{"errorCode": "INVALID_SESSION_ID"}])
 
     client = make_client(handler, login=login, token_refresh_callback=refreshed.append)
@@ -150,7 +151,7 @@ async def test_soap_expiration_recovers_after_explicit_renewal(make_client, oper
     def handler(request):
         if request.url.path == "/services/oauth2/userinfo":
             assert request.url.host == "fresh.example"
-            return httpx.Response(200, json={})
+            return httpx.Response(200, json=userinfo_payload())
         xml = etree.fromstring(request.content)
         session = xml.findtext(
             f"{{{SOAP}}}Header/{{{META}}}SessionHeader/{{{META}}}sessionId"
@@ -202,7 +203,7 @@ async def test_explicit_renewal_does_not_overwrite_concurrent_refresh():
         if request.url.path == "/services/oauth2/userinfo":
             started.set()
             await release.wait()
-            return httpx.Response(200, json={})
+            return httpx.Response(200, json=userinfo_payload())
         return httpx.Response(
             200 if request.headers["Authorization"] == "Bearer latest" else 401,
             json=[{"errorCode": "INVALID_SESSION_ID"}],

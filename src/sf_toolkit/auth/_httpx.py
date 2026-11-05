@@ -1,4 +1,6 @@
 import typing
+from dataclasses import dataclass
+from threading import RLock
 
 import httpx
 
@@ -8,6 +10,13 @@ from .origins import SalesforceOriginError, https_origin, trusted_origin
 from ..request_policy import request_policy
 
 LOGGER = getLogger("auth")
+SESSION_REVISION_EXTENSION = "sf_toolkit.session_revision"
+
+
+@dataclass(frozen=True, repr=False)
+class SessionSnapshot:
+    revision: int
+    token: SalesforceToken | None
 
 
 class SalesforceAuth(httpx.Auth):
@@ -23,14 +32,63 @@ class SalesforceAuth(httpx.Auth):
         allowed_resource_origins: typing.Iterable[str | httpx.URL] = (),
         *,
         cookie_callback: typing.Callable[[httpx.Request], None] | None = None,
+        session_callback: typing.Callable[[SalesforceToken | None, typing.Any], None]
+        | None = None,
     ):
         self.login = login
-        self.token = session_token
+        self._session_lock = RLock()
+        self._notification_lock = RLock()
+        self._token = session_token
+        self._session_revision = 0
         self.callback = callback
+        self.session_callback = session_callback
         self.cookie_callback = cookie_callback
         self.allowed_resource_origins = frozenset(
             trusted_origin(url) for url in allowed_resource_origins
         )
+
+    @property
+    def token(self) -> SalesforceToken | None:
+        with self._session_lock:
+            return self._token
+
+    @token.setter
+    def token(self, token: SalesforceToken | None) -> None:
+        # Explicit assignment also keeps client routing coherent, but preserves
+        # the legacy setter's behavior of not notifying persistence callbacks.
+        self.install_session(token, notify=False)
+
+    def session_snapshot(self) -> SessionSnapshot:
+        with self._session_lock:
+            return SessionSnapshot(self._session_revision, self._token)
+
+    def install_session(
+        self,
+        token: SalesforceToken | None,
+        *,
+        expected: SessionSnapshot | None = None,
+        userinfo: typing.Any = None,
+        notify: bool = True,
+    ) -> SessionSnapshot:
+        if token is not None:
+            https_origin(token.instance)
+        with self._session_lock:
+            if expected is not None and expected.revision != self._session_revision:
+                return SessionSnapshot(self._session_revision, self._token)
+            # This callback is the client's small internal routing/cache update,
+            # not a user callback. It validates before changing any state.
+            if self.session_callback is not None:
+                self.session_callback(token, userinfo)
+            self._token = token
+            self._session_revision += 1
+            installed = SessionSnapshot(self._session_revision, token)
+        if notify and token is not None and self.callback is not None:
+            # Serialize notifications outside the state lock. A stale queued
+            # notification cannot subsequently revert persisted session state.
+            with self._notification_lock:
+                if self.session_snapshot().revision == installed.revision:
+                    self.callback(token)
+        return installed
 
     def check_resource_url(self, url: httpx.URL | str) -> None:
         """Fence resource credentials; login exchanges use their own endpoints."""
@@ -104,7 +162,8 @@ class SalesforceAuth(httpx.Auth):
     ) -> typing.Generator[httpx.Request, httpx.Response, None]:
         new_token: SalesforceToken
         policy = request_policy(request)
-        if self.token is None:
+        initial = self.session_snapshot()
+        if initial.token is None:
             assert self.login is not None, "No login method provided"
             try:
                 login_flow = self.login()
@@ -118,12 +177,11 @@ class SalesforceAuth(httpx.Auth):
 
             except StopIteration as login_result:
                 new_token = login_result.value
-                self.token = SalesforceToken(*new_token)
-                if self.callback is not None:
-                    self.callback(new_token)
+                self.install_session(SalesforceToken(*new_token), expected=initial)
             assert self.token is not None, "Failed to perform initial login"
 
-        request_token = self.token
+        authorized = self.session_snapshot()
+        request_token = authorized.token
         if request.url.is_relative_url:
             absolute_url = (
                 request_token.instance.raw_path + request.url.raw_path.lstrip(b"/")
@@ -132,12 +190,14 @@ class SalesforceAuth(httpx.Auth):
             request._prepare({**request.headers})
 
         self._authorize(request, request_token)
+        request.extensions[SESSION_REVISION_EXTENSION] = authorized.revision
         response = yield request
         if policy.allow_auth_replay and self.login and self._expired_session(response):
             # The shared token may have changed while this response was pending.
             # Fence migration against the token that actually authorized it.
             previous_origin = https_origin(request_token.instance)
-            if self.token == request_token:
+            expected = authorized
+            if self.session_snapshot().revision == expected.revision:
                 try:
                     login_flow = self.login()
                     login_request = next(login_flow)
@@ -157,12 +217,10 @@ class SalesforceAuth(httpx.Auth):
                             "Cannot replay after an unsafe Salesforce instance change"
                         ) from None
                     # Do not overwrite another refresh completed during login.
-                    if self.token == request_token:
-                        self.token = new_token
-                        if self.callback is not None:
-                            self.callback(new_token)
+                    self.install_session(new_token, expected=expected)
 
-            new_token = self.token
+            renewed = self.session_snapshot()
+            new_token = renewed.token
             new_origin = https_origin(new_token.instance)
             if (
                 new_origin != previous_origin
@@ -182,4 +240,5 @@ class SalesforceAuth(httpx.Auth):
                 if self.cookie_callback is not None:
                     self.cookie_callback(request)
             self._authorize(request, new_token)
+            request.extensions[SESSION_REVISION_EXTENSION] = renewed.revision
             response = yield request

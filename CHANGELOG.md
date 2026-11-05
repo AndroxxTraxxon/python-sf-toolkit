@@ -5,6 +5,38 @@
 ## Unreleased
 
 ### Fixes
+- Honor `strict_fields=True` on Metadata models at direct construction, typed
+  parsing, nested hydration, and raw-to-model conversion.
+- Preserve reserved provider keys such as `self` and `_connection` as unknown
+  response data without colliding with constructor arguments or overriding clients.
+- Require a usable validation deployment ID before quick deployment, even for
+  URL-only handles; retain URL-only status/cancellation and `NO_REPLAY` submissions.
+- Implement documented implicit async SOQL iteration with shared, provider-linked
+  pagination instead of guessed offsets, preserving hydrated records across copies.
+- Repair multi-page sync/async Bulk Query iteration and independent iterator
+  cursors; use Python's synchronous `__aiter__` protocol on result pages and reuse
+  cached CSV rows when iterating again.
+- Keep caller-owned async clients open and reusable in `fetch_list_async()`.
+- Accept documented multipicklist list/string defaults, validating selections and
+  giving each record its own hydrated mutable value.
+- Correct executable documentation/examples, retain the root `cli_login` import
+  and `SalesforceApiError` compatibility name, and add offline example checks.
+- Preserve automatic field validation and recursive hydration on model-based
+  Metadata APIs and nested model lists, while retaining undeclared response data.
+- Offer explicit raw JSON access with `typed=False` (or per-field
+  `typed_items=False`), preserving native dictionary syntax, heterogeneous arrays,
+  reserved key names, and missing/null distinctions without weakening model defaults.
+- Use documented `FinalizingDeployFailed` spelling and open response-side status
+  strings instead of rejecting future statuses with a closed enum.
+- Reject populated SObject blobs in snapshots without reading them, and keep
+  captured unknown-field values synchronized after attribute reassignment.
+- Centralize revision-guarded session installation across initial login,
+  automatic refresh and explicit renewal; update routing atomically and notify
+  user callbacks outside the state lock.
+- Refuse verified renewal to a different known org/user and update cached
+  userinfo only from the current session revision.
+- Apply no-replay policy to validated REST quick deployment as well as deploy.
+- Preserve null and updated multipicklist selections in field formatting.
 - Reselect cookies when an authenticated replay migrates to a new instance;
   never forward an old-origin Cookie header to the new origin.
 - Keep the JWT native dependency stack optional in Poetry's no-re-resolve
@@ -30,6 +62,11 @@
 - Correct the indentation of the multiple-connections documentation example.
 
 ### Features
+- Explicit recursive `serialize_snapshot()` for private audit/storage, retaining
+  readonly/unknown fields without adding them to API write serialization.
+- Metadata model future-field retention, newer deployment statuses, Flow
+  coverage fields and strict completion booleans.
+
 - Explicit sync/async `refresh_session()` recovery without resubmitting failed
   no-replay operations; document prepared-request invalidation on instance changes.
 - Opt-in Salesforce CLI scratch-org acceptance tests for sync/async Custom
@@ -45,6 +82,23 @@
   support, including RSA-4096 and loaded key objects.
 - Expanded sync/async HTTPX configuration and authentication/security guides,
   with explicit custom-transport/proxy and response-memory limitations.
+
+### Compatibility
+- Strict Metadata subclasses now raise `KeyError` for undeclared response fields
+  as advertised. Non-strict defaults retain those fields; explicit raw mode does
+  not validate until conversion to a model is requested.
+- Quick deployment now rejects missing/malformed IDs locally with `ValueError`
+  instead of submitting a null/invalid `validatedDeployRequestId` to Salesforce.
+- `ResultPage.__aiter__()` now returns an async iterator directly, as required by
+  Python 3.11+. Use `async for row in page`, not `await page.__aiter__()`.
+- Query pages are fetched lazily using the actual provider locator. Early breaks
+  do not schedule unbounded or guessed-offset background requests.
+- REST `metadata.deploy()` and model `from_json()` methods default to hydrated
+  models, including nested non-SObject model lists. Use `typed=False` explicitly
+  for non-coercing raw responses; raw object responses can use `.as_model()` later.
+- Model lists reject malformed declared members during deserialization. Use
+  `RawField` or `typed_items=False` for deliberately untyped list data, not to
+  bypass required validation in the normal model-based path.
 
 ## [v0.2.3] - 2025-04-28
 ### 🐛 Fixes

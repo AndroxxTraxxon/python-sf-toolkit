@@ -59,8 +59,7 @@ to generate a QueryResult, which serves as the iterable object.
 
    # or, in an async method
    # implicit __aiter__ also executes query,
-   # and creates tasks in the event loop to fetch
-   # all subsequent batches in the query locator
+    # and fetches subsequent pages asynchronously as needed
    async def foo():
        query = select(Account) # ...
        async for account in query:
@@ -85,7 +84,7 @@ first `SoqlQuery.execute()` call
 
     record_list = query_result.as_list()
     for index, (original, copy) in enumerate(zip(query_result, result_copy)):
-        assert record_list[index] is record  # This should always be true
+        assert record_list[index] is original  # This should always be true
         assert original is copy  # This should also always be true
 
 Filtering Records
@@ -116,14 +115,15 @@ Use ``and_where()`` and ``or_where()`` to build complex conditions incrementally
 .. code-block:: python
 
     # Combine conditions with AND logic
-    query = select(Account)
+    query = (
+        select(Account)
         .where(Industry="Technology")
         .and_where(AnnualRevenue__gt=1000000)
-
-    # Add multiple conditions at once
+        # Add multiple conditions at once
         .and_where(
-        NumberOfEmployees__gt=50,
-        BillingCountry="USA"
+            NumberOfEmployees__gt=50,
+            BillingCountry="USA"
+        )
     )
 
     # Combine conditions with OR logic
@@ -139,7 +139,12 @@ Use ``and_where()`` and ``or_where()`` to build complex conditions incrementally
     )
 
     # Building a query step by step
-    query = select(Account)
+    # Inputs supplied by your application:
+    filter_by_industry = True
+    filter_by_revenue = True
+    min_revenue = 1000000
+    search_term = "Acme"
+    query = select(Account).where("Id != null")
     if filter_by_industry:
         query = query.where(Industry__in=["Technology", "Healthcare"])
     if filter_by_revenue:
@@ -182,26 +187,36 @@ You can also use raw SOQL WHERE clauses for advanced filtering:
 Grouping and Aggregates
 -----------------------
 
-Support for GROUP BY and HAVING clauses:
+Support for GROUP BY and HAVING clauses. A grouped query must select only
+grouped columns and aggregate expressions. Use a focused model for the grouped
+columns rather than selecting all fields of the ordinary ``Account`` model:
 
 .. code-block:: python
 
-   # Basic GROUP BY
-   query = select(Account).group_by("Industry")
+   class AccountIndustry(SObject, api_name="Account"):
+       Industry = TextField()
+
+   # Basic GROUP BY: SELECT Industry FROM Account GROUP BY Industry
+   query = select(AccountIndustry).group_by("Industry")
 
    # GROUP BY with HAVING clause
-   query = select(Account).group_by("Industry").having(
+   query = select(AccountIndustry).group_by("Industry").having(
        COUNT__Id__gt=5
    )
 
    # Multiple HAVING conditions
-   query = select(Account).group_by("Industry").having(
+   query = select(AccountIndustry).group_by("Industry").having(
        COUNT__Id__gt=5
    ).and_having(
        SUM__AnnualRevenue__gt=1000000
    ).or_having(
        SUM__AnnualRevenue__gt=5000000
    )
+
+For explicit aggregate projections, ``query.execute("Industry", "COUNT(Id) total")``
+uses the existing projection arguments. Match your result model to the returned
+columns/aliases when typed aggregate values are required. The toolkit does not
+validate every provider-specific grouping restriction locally.
 
 Sorting Results
 ---------------

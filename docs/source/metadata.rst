@@ -13,17 +13,20 @@ SF Toolkit provides several Python classes and functions to interact with Salesf
 DeployRequest
 ^^^^^^^^^^^^^
 
-The `DeployRequest` class allows managing the status of a deployment request, canceling deployment, or quick deploying validated components.
+REST helpers return ``DeployRequest`` models by default. Declared fields validate
+and hydrate automatically, including datetime fields, nested references, and
+model lists. Unknown response fields are retained without type guessing.
+Use ``typed=False`` explicitly when raw, schema-less JSON is needed instead.
 
 **Methods**
 
-- ``current_status(self, include_details: bool = True, connection: I_SalesforceClient | str | None = None) -> "DeployRequest"``
+- ``current_status(include_details=True, connection=None, *, typed=None)``
   Retrieves the current status of a deployment request. Optionally includes detailed deployment results.
 
-- ``cancel(self, connection: I_SalesforceClient | str | None = None) -> "DeployRequest"``
+- ``cancel(connection=None, *, typed=None)``
   Attempts to cancel the ongoing deployment request. Returns the updated deployment request status.
 
-- ``quick_deploy_validated(self, connection: I_SalesforceClient | str | None = None) -> "DeployRequest"``
+- ``quick_deploy_validated(connection=None, *, typed=None)``
   Initiates a quick deployment using a previously validated deployment request without further tests.
 
 DeployOptions
@@ -97,6 +100,138 @@ retries performed independently by custom transports or proxies.
 
 
 For more information, consult the Salesforce Metadata API documentation linked within the methods described.
+
+Automatic hydration and raw JSON
+--------------------------------
+
+Choosing a Metadata model selects automatic recursive hydration. There is no
+second conversion step: ``metadata.deploy()``, ``MetadataModel.from_json(value)``
+and ``DeployRequest.from_json(value, connection=client)`` return hydrated models
+by default. Declared fields use their field conversion/validation rules; invalid
+declared values can raise during deserialization. Unless the selected model is
+strict, undeclared provider fields are retained in ``additional_fields`` as
+uncoerced data, including heterogeneous lists, objects, scalar values, and explicit
+nulls. Unknown fields are not written back
+by the normal API-write serializer.
+
+.. code-block:: python
+
+   from datetime import datetime
+   from sf_toolkit.resources.metadata import DeployRequest, DeployMessage
+
+   request = DeployRequest.from_json({
+       "deployResult": {
+           "createdDate": "2026-11-05T12:34:56.000Z",
+           "details": {
+               "componentFailures": [{"problem": "Missing dependency"}]
+           },
+           "futureData": {"mixed": [None, 42, "text"]},
+       }
+   })
+   assert isinstance(request.deployResult.createdDate, datetime)
+   failure = request.deployResult.details.componentFailures[0]
+   assert isinstance(failure, DeployMessage)
+   assert failure.problem == "Missing dependency"
+   assert request.deployResult.additional_fields["futureData"]["mixed"] == [None, 42, "text"]
+
+Typed loaders and ``.as_model()`` keep provider data separate from constructor
+controls, including inside references and model lists. Keys such as ``self`` and
+``_connection`` remain unknown response data; they do not supply a client or
+replace model internals. Use ``connection=client`` on ``DeployRequest.from_json``
+to associate a trusted client, independently of any similarly named payload key:
+
+.. code-block:: python
+
+   from sf_toolkit.resources.metadata import DeployRequest
+
+   request = DeployRequest.from_json({"self": None, "_connection": "provider data"})
+   assert request._connection is None
+   assert request.additional_fields == {"self": None, "_connection": "provider data"}
+
+Direct ``DeployRequest(_connection=client, ...)`` construction retains its existing
+trusted-control interface. For provider mappings, prefer
+``DeployRequest.from_json(payload, connection=client)`` instead of unpacking an
+untrusted mapping into that constructor.
+
+Choose ``strict_fields=True`` on a Metadata model subclass to reject unknown
+constructor/response fields with ``KeyError``. This policy also applies when that
+model is selected by a nested reference/list or a raw view's ``.as_model()``.
+Each nested model follows its own declared strict policy; strictness is not
+implicitly imposed on other schemas. Explicit raw mode remains non-validating:
+
+.. code-block:: python
+
+   from sf_toolkit.resources.metadata import DeployResult
+
+   class StrictResult(DeployResult, strict_fields=True):
+       pass
+
+   result = StrictResult.from_json({"done": False})
+   assert result.done is False
+   # StrictResult.from_json({"done": False, "futureData": 42}) raises KeyError.
+   raw = StrictResult.from_json({"done": False, "futureData": 42}, typed=False)
+   assert raw["futureData"] == 42
+   # raw.as_model() raises KeyError too, without modifying raw.
+
+For schema-less inspection, select ``typed=False``. Object bodies then use a
+JSON-compatible ``DeployResponse`` dictionary; arrays, scalars, and null pass
+through unchanged. Values are not validated or coerced, and absent keys remain
+distinct from explicit null. Native dictionary access supports ``.get()``,
+membership, and ``json.dumps()``:
+
+.. code-block:: python
+
+   import json
+
+   response = client.metadata.deploy(
+       archive_path, rollbackOnError=True, typed=False
+   )
+   details = response["deployResult"]["details"]
+   failures = details.get("componentFailures", [])
+   message = failures[0].get("problem", "No details") if failures else "No component failures"
+   encoded = json.dumps(response)
+
+Only in raw mode, ``response.deployResult.details.componentFailures`` returns a
+list of unchanged dictionaries. Object-valued attribute access provides a mutable
+mapping view over the same JSON tree; use dictionary access, ``dict(view)``, or
+``serialize_snapshot`` when encoding a view itself. Colliding/private JSON key
+names such as ``get`` and ``_connection`` remain data accessible with brackets.
+The model-based path instead returns hydrated ``DeployMessage`` instances.
+
+A raw response can subsequently be converted, with validation, if desired:
+
+.. code-block:: python
+
+   typed = response.as_model()
+
+``from_json(..., typed=False)`` provides this explicit raw path for already parsed
+JSON too. Action methods preserve the source mode by default: model-based
+``DeployRequest`` actions return hydrated models, while explicitly raw
+``DeployResponse`` actions return raw JSON. Override with their ``typed`` flag.
+Actions still validate the fields they need before making a request. Status and
+cancellation accept a usable URL without a separate ID. Quick deployment requires
+both literal true ``deployOptions.checkOnly`` and a usable ``id`` (15 or 18 ASCII
+alphanumeric characters), even when a URL is present. A URL-only handle must
+receive its validation deployment ID before quick deployment; the URL is not
+parsed or guessed to supply ``validatedDeployRequestId``. Missing/malformed IDs
+raise ``ValueError`` before client resolution/authentication or submission.
+Preserving arbitrary data is not permission to operate with malformed prerequisites.
+
+Response status strings are open-ended rather than a closed enum; the documented
+finalization-failure value is ``FinalizingDeployFailed``. Business logic should
+validate the specific fields/states it depends on. A typed parsing failure after
+a submission does not prove that the server rejected the write: reconcile before
+resubmitting. For exact parsed JSON or inspection of malformed declared fields,
+select raw mode explicitly rather than weakening the model schema. Hydrated
+models are not native JSON dictionaries: use ``serialize_snapshot`` for private
+audit JSON or the separate write formatter for API payloads.
+
+REST quick deployment uses ``NO_REPLAY`` just like initial deployment submission.
+An expired-session or ambiguous submission failure is not automatically resent;
+use explicit session recovery and deliberate reconciliation/submission.
+
+See :doc:`snapshots` for recursive readonly/unknown-field audit serialization,
+newer deployment statuses, Flow coverage fields and strict completion booleans.
 
 SOAP read and update
 --------------------

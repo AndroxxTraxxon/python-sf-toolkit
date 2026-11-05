@@ -8,7 +8,6 @@ from sf_toolkit.data.bulk import (
     BulkQueryResult,
     ResultPage,
 )
-from sf_toolkit.data.fields import object_values
 
 # Structural / existence tests – validate that the bulk module exposes the expected public API.
 # These tests don't assert internal side‑effects (those would require live HTTP / deeper fixtures),
@@ -60,13 +59,13 @@ QUERY_RESULT_METHODS_ASYNC = [
 
 RESULT_PAGE_METHODS_SYNC = [
     "__iter__",
+    "__aiter__",  # Python's async-iterator protocol returns an iterator directly.
     "__next__",
     "fetch",
     "next_page",
 ]
 
 RESULT_PAGE_METHODS_ASYNC = [
-    "__aiter__",
     "__anext__",
     "fetch_async",
 ]

@@ -28,7 +28,7 @@ Setting File Content
 
 The ``BlobField`` can accept several types of input:
 
-1. **File Path** — a string or :class:`pathlib.Path` pointing to a file
+1. **File Path** — a :class:`pathlib.Path` pointing to a file
 2. **Binary Data** — ``bytes`` containing the file content
 3. **String Content** — a ``str`` that will be encoded to UTF-8 bytes
 4. **File-like Object** — an object with a ``read()`` method (e.g. an open file handle or :class:`io.BytesIO`)
@@ -39,8 +39,6 @@ The ``BlobField`` can accept several types of input:
    from pathlib import Path
 
    # Using a file path
-   doc.Body = "./myfile.pdf"
-   # or
    doc.Body = Path("./myfile.pdf")
 
    # Using binary data
@@ -54,6 +52,11 @@ The ``BlobField`` can accept several types of input:
    file_obj = io.BytesIO(b"File content")
    file_obj.name = "myfile.txt"  # Optional - sets filename
    doc.Body = file_obj
+
+Create ``doc = Document(...)`` first, with the fields required by your org.
+Plain strings always mean literal UTF-8 content, even when they resemble an
+existing filename. Use ``Path`` explicitly to load a file; the toolkit does not
+guess whether a string is text or a path.
 
 Automatic Upload on Save
 ------------------------

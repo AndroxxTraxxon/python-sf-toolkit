@@ -20,10 +20,12 @@ from ._retry import AsyncRetryTransport, RetryTransport
 from .apimodels import ApiVersion, OrgLimits, UserInfo
 from .auth import (
     SalesforceAuth,
+    SalesforceIdentityError,
     SalesforceLogin,
     SalesforceToken,
     TokenRefreshCallback,
 )
+from .auth._httpx import SESSION_REVISION_EXTENSION
 from .exceptions import raise_for_status
 from .logger import getLogger
 from .metrics import ApiUsage, parse_api_usage
@@ -86,9 +88,73 @@ class SalesforceClientBase(ClientBaseProto, metaclass=ABCMeta):
         cls._connections: dict[str, "SalesforceClientBase"] = {}
 
     def handle_token_refresh(self, token: SalesforceToken):
-        self._derive_base_url(token)
+        # Legacy callers also go through the authoritative session transition.
+        if isinstance(self.auth, SalesforceAuth):
+            self.auth.install_session(token)
+        else:
+            self._derive_base_url(token)
+            self._notify_token_refresh(token)
+
+    def _notify_token_refresh(self, token: SalesforceToken):
         if self.token_refresh_callback:
             self.token_refresh_callback(token)
+
+    @staticmethod
+    def _userinfo_identity(info: UserInfo):
+        values = (info.organization_id, info.user_id)
+        if any(
+            not isinstance(value, str)
+            or len(value) not in {15, 18}
+            or not value.isascii()
+            or not value.isalnum()
+            for value in values
+        ):
+            raise ValueError("Invalid Salesforce userinfo identity")
+        return tuple(value[:15] for value in values)
+
+    def _install_session_routing(self, token, userinfo):
+        # Called only under the auth's state lock. No network or user callbacks.
+        if userinfo is not None and self._userinfo is not None:
+            if self._userinfo_identity(userinfo) != self._userinfo_identity(
+                self._userinfo
+            ):
+                raise SalesforceIdentityError(
+                    "Refusing session renewal: authenticated org or user changed"
+                )
+        base = self._enforce_trailing_slash(
+            token.instance if token is not None else URL("")
+        )
+        self._base_url = base
+        if userinfo is not None:
+            self._userinfo = userinfo
+
+    @classmethod
+    def _parse_userinfo(cls, response: Response) -> UserInfo:
+        try:
+            info = UserInfo(**response.json())
+            cls._userinfo_identity(info)
+        except (TypeError, ValueError):
+            raise ValueError("Invalid Salesforce userinfo response") from None
+        return info
+
+    def _record_userinfo(self, response: Response):
+        info = self._parse_userinfo(response)
+        auth = self.auth
+        with auth._session_lock:
+            snapshot = auth.session_snapshot()
+            token = snapshot.token
+            if (
+                token is not None
+                and response.request.headers.get("Authorization")
+                == f"Bearer {token.token}"
+                and response.request.extensions.get(SESSION_REVISION_EXTENSION)
+                == snapshot.revision
+            ):
+                self._userinfo = info
+            elif self._userinfo is None:
+                raise RuntimeError(
+                    "Session changed during userinfo initialization; create a fresh client"
+                )
 
     def set_token_refresh_callback(self, callback: TokenRefreshCallback):
         self.token_refresh_callback = callback
@@ -105,7 +171,7 @@ class SalesforceClientBase(ClientBaseProto, metaclass=ABCMeta):
             raise ValueError(
                 "Session refresh requires a login method; create a client with fresh credentials instead"
             )
-        previous_token = auth.token
+        previous = auth.session_snapshot()
         renewal = SalesforceAuth(
             login=auth.login, cookie_callback=self._set_replay_cookies
         )
@@ -114,18 +180,17 @@ class SalesforceClientBase(ClientBaseProto, metaclass=ABCMeta):
         request = Request(
             "GET", "/services/oauth2/userinfo", headers={"Accept": "application/json"}
         )
-        return auth, previous_token, renewal, request
+        return auth, previous, renewal, request
 
-    def _session_refreshed(self, auth, previous_token, renewal) -> None:
+    def _session_refreshed(self, auth, previous, renewal, response) -> None:
         if self.auth is not auth:
             raise RuntimeError("Client authentication changed during session refresh")
         if renewal.token is None:
             raise RuntimeError("Session refresh did not produce an authenticated token")
         # An in-flight refresh must not overwrite a newer session installed by
         # another request. The temporary auth never changes this client's base.
-        if auth.token == previous_token:
-            auth.token = renewal.token
-            self.handle_token_refresh(renewal.token)
+        info = self._parse_userinfo(response)
+        auth.install_session(renewal.token, expected=previous, userinfo=info)
 
     @property
     def org_type(self) -> OrgType:
@@ -235,25 +300,26 @@ class AsyncSalesforceClient(AsyncClient, SalesforceClientBase):
             auth=SalesforceAuth(
                 login,
                 token,
-                self.handle_token_refresh,
+                self._notify_token_refresh,
                 allowed_resource_origins,
                 cookie_callback=self._set_replay_cookies,
+                session_callback=self._install_session_routing,
             ),
             transport=transport,
             **kwargs,
         )
-        self.register(api_version, connection_name)
         if token:
             self._derive_base_url(token)
         self.token_refresh_callback = token_refresh_callback
+        # Publish to the connection registry only after routing/callback state
+        # is initialized, so another thread cannot observe a partial client.
+        self.register(api_version, connection_name)
 
     @override
     async def __aenter__(self):
         _ = await super().__aenter__()
         try:
-            self._userinfo = UserInfo(
-                **(await self.send(self._userinfo_request())).json()
-            )
+            self._record_userinfo(await self.send(self._userinfo_request()))
             if self.api_version:
                 self.api_version = (await self.versions())[self.api_version.version]
             else:
@@ -336,7 +402,7 @@ class AsyncSalesforceClient(AsyncClient, SalesforceClientBase):
         auth, previous, renewal, request = self._session_refresh_request()
         response = await self.send(request, auth=renewal, follow_redirects=False)
         raise_for_status(response, "session refresh")
-        self._session_refreshed(auth, previous, renewal)
+        self._session_refreshed(auth, previous, renewal, response)
 
     @cached_property
     def metadata(self):
@@ -371,9 +437,10 @@ class SalesforceClient(Client, SalesforceClientBase):
         auth = SalesforceAuth(
             login,
             token,
-            self.handle_token_refresh,
+            self._notify_token_refresh,
             allowed_resource_origins,
             cookie_callback=self._set_replay_cookies,
+            session_callback=self._install_session_routing,
         )
         if "timeout" not in kwargs:
             kwargs["timeout"] = 60  # apply generous default timeout
@@ -384,11 +451,11 @@ class SalesforceClient(Client, SalesforceClientBase):
                 **_transport_options(kwargs),
             )
         super().__init__(auth=auth, transport=transport, **kwargs)
-        self.register(connection_name=connection_name, api_version=api_version)
         if token:
             self._derive_base_url(token)
         self.token_refresh_callback = token_refresh_callback
         self.connection_name = connection_name
+        self.register(connection_name=connection_name, api_version=api_version)
 
     @override
     def __str__(self):
@@ -406,7 +473,7 @@ class SalesforceClient(Client, SalesforceClientBase):
     def __enter__(self):
         _ = Client.__enter__(self)
         try:
-            self._userinfo = UserInfo(**self.send(self._userinfo_request()).json())
+            self._record_userinfo(self.send(self._userinfo_request()))
             if _av := getattr(self, "api_version", None):
                 self.api_version = self.versions[_av.version]
             else:
@@ -499,7 +566,7 @@ class SalesforceClient(Client, SalesforceClientBase):
         auth, previous, renewal, request = self._session_refresh_request()
         response = self.send(request, auth=renewal, follow_redirects=False)
         raise_for_status(response, "session refresh")
-        self._session_refreshed(auth, previous, renewal)
+        self._session_refreshed(auth, previous, renewal, response)
 
     # resources for the client
     @property

@@ -57,10 +57,10 @@ Fetching Records
     from sf_toolkit.io.api import fetch, fetch_async
 
     # Synchronous
-    account = fetch(Account, "001XXXXXXXXXX", client)
+    account = fetch(Account, account_id, sync_client)
 
     # Asynchronous
-    account = await fetch_async(Account, "001XXXXXXXXXX", client)
+    account = await fetch_async(Account, account_id, async_client)
 
 Saving Records
 ~~~~~~~~~~~~~~
@@ -70,10 +70,10 @@ Saving Records
     from sf_toolkit.io.api import save, save_async
 
     # Synchronous
-    save(account, client)
+    save(account, sync_client)
 
     # Asynchronous
-    await save_async(account, client)
+    await save_async(account, async_client)
 
 The async save functions mirror their sync counterparts:
 
@@ -89,10 +89,10 @@ Deleting Records
     from sf_toolkit.io.api import delete, delete_async
 
     # Synchronous
-    delete(account, client)
+    delete(account, sync_client)
 
     # Asynchronous
-    await delete_async(account, client)
+    await delete_async(account, async_client)
 
 Reloading Records
 ~~~~~~~~~~~~~~~~~
@@ -102,10 +102,10 @@ Reloading Records
     from sf_toolkit.io.api import reload, reload_async
 
     # Synchronous
-    reload(account, client)
+    reload(account, sync_client)
 
     # Asynchronous
-    await reload_async(account, client)
+    await reload_async(account, async_client)
 
 File Operations
 ~~~~~~~~~~~~~~~
@@ -115,10 +115,10 @@ File Operations
     from sf_toolkit.io.api import download_file, download_file_async
 
     # Synchronous
-    content = download_file(attachment, dest_path, client)
+    content = download_file(attachment, dest_path, sync_client)
 
     # Asynchronous
-    content = await download_file_async(attachment, dest_path, client)
+    content = await download_file_async(attachment, dest_path, async_client)
 
 List Operations
 ---------------
@@ -133,13 +133,13 @@ Fetching Multiple Records
     from sf_toolkit.io.api import fetch_list, fetch_list_async
 
     # Synchronous
-    accounts = fetch_list(Account, "001XX1", "001XX2", "001XX3", sf_client=client)
+    accounts = fetch_list(Account, *account_ids, sf_client=sync_client)
 
     # Asynchronous with concurrency control
     accounts = await fetch_list_async(
         Account,
-        "001XX1", "001XX2", "001XX3",
-        sf_client=client,
+        *account_ids,
+        sf_client=async_client,
         concurrency=5  # Process up to 5 requests concurrently
     )
 
@@ -193,7 +193,7 @@ The async operations provide fine-grained concurrency control:
         Account,
         *account_ids,
         concurrency=10,  # Maximum 10 concurrent requests
-        sf_client=client
+        sf_client=async_client
     )
 
     # Batch processing with concurrency
@@ -210,11 +210,11 @@ Async operations maintain the same error handling patterns:
 
 .. code-block:: python
 
-    from sf_toolkit.exceptions import SalesforceApiError
+    from sf_toolkit.exceptions import SalesforceError
 
     try:
-        account = await fetch_async(Account, "invalid_id", client)
-    except SalesforceApiError as e:
+        account = await fetch_async(Account, account_id, async_client)
+    except SalesforceError as e:
         print(f"API Error: {e}")
 
 Callback Functions
@@ -230,9 +230,15 @@ Some async operations support callback functions for progress tracking:
     accounts = await fetch_list_async(
         Account,
         *account_ids,
-        sf_client=client,
+        sf_client=async_client,
         on_chunk_received=on_chunk_received
     )
+
+The record/list examples are fragments: supply your models, valid IDs, and open
+``sync_client``/``async_client`` instances. Place top-level ``await`` fragments
+inside an async function. Helpers do not close caller-owned clients, including
+on errors. ``SalesforceApiError`` remains a compatibility alias of
+``SalesforceError``; the latter is the canonical base exception.
 
 Best Practices
 --------------

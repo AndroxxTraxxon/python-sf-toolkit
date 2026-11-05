@@ -37,6 +37,7 @@ The simplest way to use Bulk API is through the ``SObjectList`` bulk methods:
        Id = IdField()
        Name = TextField()
        Industry = TextField()
+       ExternalId__c = TextField()
 
    # Create a list of accounts
    accounts = [
@@ -49,6 +50,7 @@ The simplest way to use Bulk API is through the ``SObjectList`` bulk methods:
 
    # Insert using bulk API
    results = save_insert_bulk(account_list)
+   results = results.monitor_until_complete()
 
    print(f"Successfully inserted {results.numberRecordsProcessed} records")
    print(f"Failed to insert {results.numberRecordsFailed} records")
@@ -61,6 +63,12 @@ To insert large sets of records:
 .. code-block:: python
 
    from sf_toolkit.io import save_insert_bulk
+
+   class Contact(SObject, api_name="Contact"):
+       Id = IdField()
+       FirstName = TextField()
+       LastName = TextField()
+       Title = TextField()
 
    # Create SObjectList with many records
    contacts = SObjectList([
@@ -107,7 +115,9 @@ To update large sets of records:
 Bulk Upsert
 -----------
 
-To upsert (insert or update) records based on an external ID:
+To upsert (insert or update) records based on an external ID, declare the external
+ID field on the model (as above) and configure that field as an external ID in the
+target org. Captured unknown fields are not added to API-write payloads or CSV:
 
 .. code-block:: python
 
@@ -316,7 +326,7 @@ For very large datasets, async iteration lets other tasks run while pages are fe
 
    async def main():
        async with AsyncSalesforceClient(login=cli_login("my-org-alias")) as conn:
-           bulk_result = (
+           bulk_result = await (
                select(Account)
                .where(Industry="Technology")
                .execute_bulk_async(connection=conn)
@@ -404,14 +414,15 @@ Check job.state and errorMessage after completion:
 
 .. code-block:: python
 
-   result = select(Account).execute_bulk()
-
-   # You can inspect underlying job via result._job (internal)
-   job = result._job
+   # Keep the explicit job when job state is needed; BulkQueryResult has no _job.
+   job = BulkApiQueryJob.init_job(select(Account), connection=client)
+   job = job.monitor_until_complete()
    if job.state == "Failed":
        print(f"Bulk query failed: {job.errorMessage}")
    else:
        print(f"State: {job.state}")
+
+   result = job.result
 
 Partial failures (e.g., field-level errors) typically manifest as a Failed state for query jobs; records are not partially returned.
 
@@ -454,9 +465,13 @@ Async Example with Early Break
 .. code-block:: python
 
    async def first_100_account_ids(async_client):
-       result = (
-           select(Account)
-           .fields("Id")  # Limit to Id only
+       # A focused schema limits the projection without changing query.fields,
+       # which is an introspection property, not a selection method.
+       class AccountId(SObject, api_name="Account"):
+           Id = IdField()
+
+       result = await (
+           select(AccountId)
            .execute_bulk_async(connection=async_client)
        )
        collected = []

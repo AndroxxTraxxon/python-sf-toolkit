@@ -9,6 +9,11 @@ The retry logic lives in the *transport* rather than in
 :meth:`httpx.Client.request` so that **every** request issued through the
 client is covered, including the OAuth login/refresh requests that
 ``SalesforceAuth`` issues internally via ``Client.send()``.
+
+Coverage does not mean unconditional replay: OAuth token POSTs, like other POSTs,
+are not retried after ambiguous read/write/protocol failures. Only connection
+establishment/pool failures may retry them by default. This avoids assuming a
+token exchange is repeatable; callers can deliberately authenticate again.
 """
 
 from __future__ import annotations

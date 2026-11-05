@@ -455,7 +455,10 @@ async def test_soap_validates_its_snapshot_after_shared_session_changes(
 @pytest.mark.parametrize("instance", ["http://org.example", "https://user@org.example"])
 async def test_soap_rejects_unsafe_session_snapshot(exchange, instance):
     client, sent, _ = exchange
-    client.auth.token = SalesforceToken(httpx.URL(instance), "unsafe-session")
+    with pytest.raises(SalesforceOriginError):
+        client.auth.token = SalesforceToken(httpx.URL(instance), "unsafe-session")
+    # Also prove the SOAP boundary fences an unsafe constructor/private state.
+    client.auth._token = SalesforceToken(httpx.URL(instance), "unsafe-session")
     with pytest.raises(SalesforceOriginError):
         await invoke(client.metadata, "read", "CustomObject", "Object__c")
     assert sent == []

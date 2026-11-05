@@ -20,6 +20,7 @@ It provides a clean, object-oriented interface for connecting to Salesforce inst
    metadata
    advanced
    testing
+   snapshots
    api_reference
 
 Indices and tables

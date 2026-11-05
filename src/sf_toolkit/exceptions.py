@@ -40,6 +40,11 @@ class SalesforceError(Exception):
         return self.__str__()
 
 
+# Compatibility name used by the asynchronous guide. An alias (not a subclass)
+# also catches the existing concrete SalesforceError subclasses.
+SalesforceApiError = SalesforceError
+
+
 class SalesforceMoreThanOneRecord(SalesforceError):
     """
     Error Code: 300

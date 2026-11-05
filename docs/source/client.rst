@@ -33,7 +33,7 @@ Basic Usage
 
         # Raw API GET request (uses the auto-discovered data URL)
         account_describe = sf.get(f"{sf.sobjects_url}/Account/describe")
-        print("Account label:", account_describe["label"])
+        print("Account label:", account_describe.json()["label"])
 
         # Build a SOQL query using the query builder (returns an iterator)
         accounts_iter = select(Account).where(Name__like="Acme%").limit(5).execute()
@@ -49,7 +49,12 @@ Basic Usage
 
 Asynchronous Usage
 --------------------
-The asynchronous client mirrors the synchronous API but is designed for use with Python's async / await syntax. Use AsyncSalesforceClient in an async context manager and await any network-bound operations (methods ending in _async). Attribute access (like sf.versions and sf._userinfo) remains synchronous (retrieved / cached on login), while actions that call the API are asynchronous.
+The asynchronous client mirrors the synchronous API but is designed for use with
+Python's async / await syntax. Use ``AsyncSalesforceClient`` in an async context
+manager and await network-bound operations, including raw ``get``/``post`` calls
+and ``versions()``. Unlike the synchronous client's cached ``versions`` property,
+the async interface is ``await sf.versions()``. Cached user info remains available
+through ``sf._userinfo`` after entering the context.
 
 Minimal example:
 
@@ -62,13 +67,12 @@ Minimal example:
    async def main():
        # Acquire an authenticated async client (SF CLI auth by default if no alias passed)
        async with AsyncSalesforceClient(login=cli_login()) as sf:
-           # Synchronous properties (available after login)
-           print("API versions:", sf.versions)
+           print("API versions:", await sf.versions())
            print("User Id:", sf._userinfo.user_id)
 
            # Raw async GET request
            account_describe = await sf.get(f"{sf.sobjects_url}/Account/describe")
-           print("Account label:", account_describe["label"])
+           print("Account label:", account_describe.json()["label"])
 
            # Example SOQL query using the high-level query builder (returns an async iterator)
            from sf_toolkit.data import select
@@ -91,7 +95,7 @@ Minimal example:
 
 Common async operations:
 
-* Raw requests: await sf.get(path), await sf.post(path, data=...)
+* Raw requests: await sf.get(path), await sf.post(path, json=payload); decode with response.json()
 * SOQL via builder: await select(MyObject).where(...).execute_async()
 * Bulk / batch helpers expose ``*_async`` variants
 * Use async for to iterate result sets without loading all rows into memory
@@ -218,6 +222,19 @@ resubmit any failed request or return an access token. It requires a login metho
 token-only clients must be replaced with fresh credentials instead. The existing
 session stays installed if renewal/verification fails, and a concurrent newer
 refresh is not overwritten.
+
+Initial login, automatic refresh and explicit renewal share a revision-guarded
+session installation operation. Token/routing updates run together under a short
+state lock; network work runs outside it. User persistence callbacks run outside
+that state lock, with serialized notifications, and should be short/thread-safe.
+Do not change an active client's auth/login configuration concurrently.
+
+Explicit renewal parses the userinfo response and updates the cached user info.
+If an org/user identity is already known, it refuses to install a different one
+with ``SalesforceIdentityError``. With no prior userinfo, the first verified
+renewal establishes the identity. Bind CLI authentication to an explicit alias
+or username and keep login configuration stable; automatic login flows trust
+that configuration. Create a separate client to intentionally change identities.
 
 Use this after an expired-session failure from a ``NO_REPLAY`` operation, then
 deliberately retry reads or reconcile writes before another submission. Merely
