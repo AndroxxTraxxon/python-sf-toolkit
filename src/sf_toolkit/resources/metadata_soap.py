@@ -184,15 +184,18 @@ class _MetadataSoap:
 
     def _request(self, operation: str, content):
         auth = self._auth()
-        if auth.token is None:
+        token = auth.token
+        if token is None:
             raise ValueError("Metadata SOAP requires an authenticated session")
+        # A concurrent REST refresh may change auth.token while we serialize.
+        # Bind the endpoint, origin check and SOAP credential to one session.
         version = self.client.data_url.rsplit("/", 1)[-1].removeprefix("v")
-        url = auth.token.instance.join(f"/services/Soap/m/{version}")
-        auth.check_resource_url(url)
+        url = token.instance.join(f"/services/Soap/m/{version}")
+        auth._check_resource_url(url, token)
         header = etree.Element(
             f"{{{SOAP}}}Header", nsmap={"soapenv": SOAP, "met": META}
         )
-        _element(_element(header, "SessionHeader"), "sessionId", auth.token.token)
+        _element(_element(header, "SessionHeader"), "sessionId", token.token)
         # Serialize fragments independently. Reparenting lxml nodes can discard
         # namespace aliases referenced only by QName-valued attributes (xsi:type),
         # silently corrupting unknown/nested metadata types on a round trip.

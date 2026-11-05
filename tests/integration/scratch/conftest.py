@@ -6,13 +6,13 @@ import pytest
 import pytest_asyncio
 
 from sf_toolkit import AsyncSalesforceClient, SalesforceClient
-from sf_toolkit.auth import cli_login
 from tests.scratch_org_support import (
     API_VERSION,
     SalesforceCLI,
     prepare_project,
     provision_scratch_org,
     resolve_dev_hub,
+    scratch_org_login,
 )
 
 
@@ -40,7 +40,7 @@ def scratch_org(pytestconfig, tmp_path_factory):
 @pytest_asyncio.fixture(params=[SalesforceClient, AsyncSalesforceClient])
 async def scratch_client(request, scratch_org):
     client = request.param(
-        login=cli_login(scratch_org.username, scratch_org.cli.executable),
+        login=scratch_org_login(scratch_org),
         api_version=API_VERSION,
         max_retries=0,
         timeout=60,

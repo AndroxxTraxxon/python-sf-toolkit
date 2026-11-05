@@ -48,16 +48,28 @@ match it too. Every deployment, login and deletion specifies the newly created
 username explicitly; no API writes target the Dev Hub. Seed metadata and CLI
 project state stay in pytest's temporary directory, not this repository.
 
-The fixture attempts deletion even when seeding or tests fail. An ambiguous
-creation failure also attempts cleanup of only the unique generated alias.
-Deletion failures are reported, not silently ignored. If pytest is force-killed,
-the machine disconnects, or creation is still pending, automatic cleanup cannot
-be guaranteed: inspect ``sf org list`` and delete **only** the generated
-``sf-toolkit-test-...`` scratch org using ``sf org delete scratch --target-org
-<generated-alias> --no-prompt``. A pending creation may need ``sf org resume
-scratch`` first. One-day expiration is a backstop, not confirmation of deletion.
+The fixture attempts deletion even when seeding or tests fail, but only after
+verifying the created org's identity during setup and again immediately before
+deletion. An ambiguous creation failure, identity mismatch, or failed identity
+check suppresses automatic deletion and reports manual-cleanup guidance; a
+generated alias alone is not proof of ownership. Deletion failures are reported,
+not silently ignored.
+
+If both the seed deployment and cleanup fail, diagnostics retain the earlier
+sanitized setup error as an exception note. Raw test exceptions and CLI cleanup
+output are not added to teardown diagnostics.
+
+If automatic cleanup is refused, pytest is force-killed, the machine disconnects,
+or creation is still pending, inspect ``sf org list`` and independently verify
+the created test org's identity before deleting **only** that org with ``sf org
+delete scratch --target-org <verified-target> --no-prompt``. The reported
+``sf-toolkit-test-...`` alias helps locate it, but must not replace the identity
+check. A pending creation may need ``sf org resume scratch`` first. One-day
+expiration is a backstop, not confirmation of deletion.
 
 CLI output and credentials are captured in memory, not printed in test errors.
+Scratch-client login uses the same sanitized CLI adapter for org display and,
+when necessary, access-token retrieval; raw CLI failure messages are omitted.
 Do not enable request/response body logging, CLI tracing or pytest
 ``--showlocals`` when running authenticated tests. Temporary CLI projects may
 contain Salesforce-managed auth references; handle them as local private data.

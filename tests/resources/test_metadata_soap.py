@@ -1,8 +1,10 @@
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import inspect
 from pathlib import Path
 import subprocess
 import sys
+from threading import Event
 
 import httpx
 import pytest
@@ -11,7 +13,7 @@ from lxml import etree
 
 from sf_toolkit import AsyncSalesforceClient, NO_REPLAY, SalesforceClient
 from sf_toolkit._retry import AsyncRetryTransport, RetryTransport
-from sf_toolkit.auth import SalesforceToken
+from sf_toolkit.auth import SalesforceOriginError, SalesforceToken
 from sf_toolkit.resources.metadata_soap import (
     META,
     SOAP,
@@ -340,6 +342,123 @@ async def test_metadata_bootstraps_login_and_version(client_type):
             await client.aclose()
         else:
             client.close()
+
+
+@pytest.mark.parametrize("operation", ["read", "update"])
+def test_soap_session_snapshot_survives_concurrent_refresh(monkeypatch, operation):
+    checked, resume = Event(), Event()
+    sent = []
+    old = SalesforceToken(httpx.URL("https://old.example"), "old-session")
+    fresh = SalesforceToken(httpx.URL("https://new.example:444"), "fresh-session")
+
+    def login():
+        yield httpx.Request("POST", "https://login.example/token")
+        return fresh
+
+    def handler(request):
+        if request.url.path.startswith("/services/Soap/"):
+            sent.append(request)
+            payload = (
+                read_response()
+                if operation == "read"
+                else envelope(
+                    "updateMetadata",
+                    "<m:result><m:fullName>AppGlobal</m:fullName>"
+                    "<m:success>true</m:success></m:result>",
+                )
+            )
+            return httpx.Response(200, content=payload)
+        if request.url.host == "login.example":
+            assert "Authorization" not in request.headers
+            return httpx.Response(200, json={})
+        if request.headers["Authorization"] == "Bearer fresh-session":
+            assert request.url.host == fresh.instance.host
+            return httpx.Response(200, json={})
+        return httpx.Response(401, json=[{"errorCode": "INVALID_SESSION_ID"}])
+
+    client = SalesforceClient(
+        token=old, login=login, api_version=66, transport=httpx.MockTransport(handler)
+    )
+    original_check = client.auth._check_resource_url
+
+    def pause_after_check(url, token):
+        original_check(url, token)
+        if url.path.startswith("/services/Soap/"):
+            checked.set()
+            assert resume.wait(5), "Concurrent REST refresh did not finish"
+
+    monkeypatch.setattr(client.auth, "_check_resource_url", pause_after_check)
+    args = (
+        ("ExtlClntAppGlobalOauthSettings", "AppGlobal")
+        if operation == "read"
+        else (record(),)
+    )
+    try:
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            pending = executor.submit(getattr(client.metadata, operation), *args)
+            try:
+                assert checked.wait(5), "SOAP construction did not reach its fence"
+                assert client.get("/refresh").status_code == 200
+                assert client.auth.token == fresh
+            finally:
+                resume.set()
+            results = pending.result(timeout=5)
+        assert results[0].full_name == "AppGlobal"
+        assert len(sent) == 1
+        request = sent[0]
+        assert str(request.url) == "https://old.example/services/Soap/m/66.0"
+        xml = etree.fromstring(request.content)
+        assert (
+            xml.findtext(
+                f"{{{SOAP}}}Header/{{{META}}}SessionHeader/{{{META}}}sessionId"
+            )
+            == old.token
+        )
+        assert "Authorization" not in request.headers
+        assert request.extensions["sf_toolkit.request_policy"] == NO_REPLAY
+        assert str(client.base_url) == str(fresh.instance)
+    finally:
+        client.close()
+
+
+@pytest.mark.asyncio
+async def test_soap_validates_its_snapshot_after_shared_session_changes(
+    exchange, monkeypatch
+):
+    client, sent, responses = exchange
+    old = client.auth.token
+    fresh = SalesforceToken(httpx.URL("https://new.example"), "fresh-session")
+    original_check = client.auth._check_resource_url
+
+    def change_session_before_check(url, token):
+        client.auth.token = fresh
+        client.handle_token_refresh(fresh)
+        original_check(url, token)
+
+    monkeypatch.setattr(client.auth, "_check_resource_url", change_session_before_check)
+    responses.append(httpx.Response(200, content=read_response()))
+    records = await invoke(
+        client.metadata, "read", "ExtlClntAppGlobalOauthSettings", "AppGlobal"
+    )
+    assert records[0].full_name == "AppGlobal"
+    assert len(sent) == 1
+    assert sent[0].url.host == old.instance.host
+    xml = etree.fromstring(sent[0].content)
+    assert (
+        xml.findtext(f"{{{SOAP}}}Header/{{{META}}}SessionHeader/{{{META}}}sessionId")
+        == old.token
+    )
+    assert client.auth.token == fresh
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("instance", ["http://org.example", "https://user@org.example"])
+async def test_soap_rejects_unsafe_session_snapshot(exchange, instance):
+    client, sent, _ = exchange
+    client.auth.token = SalesforceToken(httpx.URL(instance), "unsafe-session")
+    with pytest.raises(SalesforceOriginError):
+        await invoke(client.metadata, "read", "CustomObject", "Object__c")
+    assert sent == []
 
 
 def _resolved_type(node):

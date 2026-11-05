@@ -10,6 +10,7 @@ from httpx import (
     AsyncClient,
     BaseTransport,
     Client,
+    Cookies,
     Request,
     Response,
 )
@@ -53,6 +54,7 @@ class OrgType(Enum):
 
 class ClientBaseProto(Protocol):
     _base_url: URL
+    cookies: Cookies
 
     def _enforce_trailing_slash(self, url: URL) -> URL: ...
 
@@ -93,6 +95,37 @@ class SalesforceClientBase(ClientBaseProto, metaclass=ABCMeta):
 
     def _derive_base_url(self, session: SalesforceToken):
         self._base_url = self._enforce_trailing_slash(session.instance)
+
+    def _set_replay_cookies(self, request: Request) -> None:
+        self.cookies.set_cookie_header(request)
+
+    def _session_refresh_request(self):
+        auth = self.auth
+        if not isinstance(auth, SalesforceAuth) or auth.login is None:
+            raise ValueError(
+                "Session refresh requires a login method; create a client with fresh credentials instead"
+            )
+        previous_token = auth.token
+        renewal = SalesforceAuth(
+            login=auth.login, cookie_callback=self._set_replay_cookies
+        )
+        # A relative, bare read follows the newly authenticated instance rather
+        # than an old base URL. Do not copy stale user headers/cookies into it.
+        request = Request(
+            "GET", "/services/oauth2/userinfo", headers={"Accept": "application/json"}
+        )
+        return auth, previous_token, renewal, request
+
+    def _session_refreshed(self, auth, previous_token, renewal) -> None:
+        if self.auth is not auth:
+            raise RuntimeError("Client authentication changed during session refresh")
+        if renewal.token is None:
+            raise RuntimeError("Session refresh did not produce an authenticated token")
+        # An in-flight refresh must not overwrite a newer session installed by
+        # another request. The temporary auth never changes this client's base.
+        if auth.token == previous_token:
+            auth.token = renewal.token
+            self.handle_token_refresh(renewal.token)
 
     @property
     def org_type(self) -> OrgType:
@@ -200,7 +233,11 @@ class AsyncSalesforceClient(AsyncClient, SalesforceClientBase):
         kwargs.setdefault("headers", {"Accept": "application/json"})
         super().__init__(
             auth=SalesforceAuth(
-                login, token, self.handle_token_refresh, allowed_resource_origins
+                login,
+                token,
+                self.handle_token_refresh,
+                allowed_resource_origins,
+                cookie_callback=self._set_replay_cookies,
             ),
             transport=transport,
             **kwargs,
@@ -290,6 +327,17 @@ class AsyncSalesforceClient(AsyncClient, SalesforceClientBase):
             for version in versions_data
         }
 
+    async def refresh_session(self) -> None:
+        """Authenticate afresh and verify the session with a read-only call.
+
+        This never resubmits a failed operation. After success, callers may
+        deliberately retry reads or reconcile writes. A login method is required.
+        """
+        auth, previous, renewal, request = self._session_refresh_request()
+        response = await self.send(request, auth=renewal, follow_redirects=False)
+        raise_for_status(response, "session refresh")
+        self._session_refreshed(auth, previous, renewal)
+
     @cached_property
     def metadata(self):
         """Async Metadata SOAP read/update resource (REST deploy is sync-only)."""
@@ -321,7 +369,11 @@ class SalesforceClient(Client, SalesforceClientBase):
             "Both are permitted simultaneously."
         )
         auth = SalesforceAuth(
-            login, token, self.handle_token_refresh, allowed_resource_origins
+            login,
+            token,
+            self.handle_token_refresh,
+            allowed_resource_origins,
+            cookie_callback=self._set_replay_cookies,
         )
         if "timeout" not in kwargs:
             kwargs["timeout"] = 60  # apply generous default timeout
@@ -437,6 +489,17 @@ class SalesforceClient(Client, SalesforceClientBase):
             OrgLimits: dict-like object of available limits
         """
         return OrgLimits(**self.get(self.data_url + "/limits/").json())
+
+    def refresh_session(self) -> None:
+        """Authenticate afresh and verify the session without replaying a write.
+
+        Requires a login method; token-only clients need fresh credentials.
+        The previous session remains installed if renewal/verification fails.
+        """
+        auth, previous, renewal, request = self._session_refresh_request()
+        response = self.send(request, auth=renewal, follow_redirects=False)
+        raise_for_status(response, "session refresh")
+        self._session_refreshed(auth, previous, renewal)
 
     # resources for the client
     @property

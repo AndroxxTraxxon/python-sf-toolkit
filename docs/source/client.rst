@@ -198,6 +198,34 @@ new instance (HTTP or user information in the URL) raises
 ``SalesforceOriginError`` without a replay. ``NO_REPLAY`` prevents refresh and
 retargeting as well as replay; it does not migrate an expired request.
 
+When an in-flight replay moves to a new origin, its old Cookie header is discarded
+and toolkit clients select cookies from their jar for the new URL. Cookies
+restricted to the previous host are not copied to a different host; selection
+follows the cookie jar's domain/path/security rules.
+
+A request already created with ``build_request`` contains an absolute URL. If the
+instance changes before it is sent, the origin fence rejects that old-origin
+request. Rebuild it from the original relative URL/body with the same request
+policy. Do not trust historical origins or blindly redirect arbitrary prepared
+requests as a workaround.
+
+Explicit session recovery
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``client.refresh_session()`` (``await client.refresh_session()`` for async clients)
+performs fresh authentication and a read-only userinfo check. It does **not**
+resubmit any failed request or return an access token. It requires a login method;
+token-only clients must be replaced with fresh credentials instead. The existing
+session stays installed if renewal/verification fails, and a concurrent newer
+refresh is not overwritten.
+
+Use this after an expired-session failure from a ``NO_REPLAY`` operation, then
+deliberately retry reads or reconcile writes before another submission. Merely
+calling the same operation again with the expired cached token will fail again.
+Initial authentication and the verification read can use the normal authentication
+flow; the failed write remains untouched. Rebuild any unsent prepared requests
+after an instance-changing refresh.
+
 These controls cannot prevent retries inside a custom transport, proxy, or
 remote service. A timeout/lost response after a write has an **unknown outcome**:
 read back and reconcile the state rather than treating it as proof of failure.

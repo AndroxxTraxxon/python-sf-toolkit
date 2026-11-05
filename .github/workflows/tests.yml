@@ -31,7 +31,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          poetry install --with dev --no-interaction
+          poetry install --with dev --extras jwt --no-interaction
 
       - name: Run tests
         run: |

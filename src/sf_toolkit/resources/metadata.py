@@ -4,8 +4,8 @@ from typing import Literal, NotRequired, TypedDict, Unpack
 
 from sf_toolkit.client import SalesforceClient
 
-
 from ..data import fields
+from ..request_policy import NO_REPLAY
 from .metadata_soap import MetadataSoapResource
 
 
@@ -319,6 +319,10 @@ class MetadataResource(MetadataSoapResource):
         """
         Request a deployment via the Metadata REST API
         https://developer.salesforce.com/docs/atlas.en-us.api_meta.meta/api_meta/meta_rest_deploy.htm
+
+        Submission is never automatically retried, replayed after session refresh,
+        or redirected. Initial authentication is allowed. Reconcile an unknown
+        outcome before deliberately submitting again.
         """
         if deploy_options is None:
             assert kwargs, (
@@ -335,6 +339,7 @@ class MetadataResource(MetadataSoapResource):
         with archive_path.open("rb") as archive_file:
             response = self.client.post(
                 self.client.metadata_url + "/deployRequest",
+                extensions=NO_REPLAY.extensions,
                 files=[
                     (
                         "json",

@@ -56,6 +56,14 @@ Metadata Resource
 
 The `MetadataResource` class exposes methods like `deploy` which allow for deploying ZIP archives via the Metadata API using a set of given deployment options.
 
+REST ``deploy`` submissions use ``NO_REPLAY``: toolkit transport retries,
+expired-session replay, and redirects are disabled even when enabled on the
+client. Initial authentication is still allowed. An expired session fails the
+submission instead of silently resending it; authenticate deliberately before a
+new attempt. A timeout or connection loss can have an unknown outcome, so
+reconcile the deployment before submitting again. This policy does not control
+retries performed independently by custom transports or proxies.
+
 **Example Usage**
 
 .. code-block:: python
@@ -142,11 +150,16 @@ messages omit secret-bearing payloads; accessing XML or error attributes is
 explicit and should be treated as sensitive.
 
 The resource uses the authenticated session and selected API version, logging
-in/discovering a version if needed. SOAP envelopes contain an explicit session
-header and are sent with automatic auth replay, redirects, and toolkit transport
-retries disabled, for **reads as well as updates**. An expired SOAP session raises
-a fault instead of automatically resending the envelope. Authenticate afresh and
-retry reads deliberately. An update timeout has an unknown outcome and must be
+in/discovering a version if needed. Each envelope uses one session snapshot for
+its endpoint, origin check, and session header, even if a concurrent REST request
+refreshes the shared client's session or instance. SOAP envelopes contain an
+explicit session header and are sent with automatic auth replay, redirects, and
+toolkit transport retries disabled, for **reads as well as updates**. An expired
+SOAP session raises a fault instead of automatically resending the envelope.
+Call ``client.refresh_session()`` (await it on async clients) and retry reads
+deliberately. Token-only clients need fresh credentials/new clients. Renewal
+does not replay a failed SOAP call or deployment; another submission is always an
+explicit caller decision. An update timeout has an unknown outcome and must be
 reconciled before another write.
 
 Responses are parsed with DTD/entity/network loading disabled. Requests advertise

@@ -25,8 +25,10 @@ install the optional cryptography dependencies:
 
    pip install 'sf-toolkit[jwt]'
 
-Other authentication methods do not require this extra. Development installs
-include these dependencies so the real-signature tests can run.
+Other authentication methods do not require this extra. Enable it when running
+the development test suite, which includes real RSA signing/decryption tests.
+It is not duplicated as an unconditional development dependency: that can make
+Poetry's no-re-resolve lock selection install it in main-only deployments.
 
 Installing from source
 ----------------------
@@ -45,4 +47,9 @@ Or with Poetry:
 
    git clone https://github.com/AndroxxTraxxon/python-sf-toolkit.git
    cd python-sf-toolkit
-   poetry install
+    poetry install --with dev --extras jwt
+
+For a runtime-only install without the crypto stack, use ``poetry install --only
+main``. Add ``--extras jwt`` for JWT support. Regression tests check both lockfile
+markers and Poetry's no-re-resolve installation plan; the latter runs when the
+Poetry build tool is installed (as it is in public CI).

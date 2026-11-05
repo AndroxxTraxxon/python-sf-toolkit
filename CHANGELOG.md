@@ -5,6 +5,11 @@
 ## Unreleased
 
 ### Fixes
+- Reselect cookies when an authenticated replay migrates to a new instance;
+  never forward an old-origin Cookie header to the new origin.
+- Keep the JWT native dependency stack optional in Poetry's no-re-resolve
+  main-only installation plans; test setup explicitly enables the JWT extra.
+- Preserve sanitized seed-deployment diagnostics when scratch cleanup also fails.
 - Correct Tooling record URLs to include `/tooling/sobjects`.
 - Do not retry POST after ambiguous read/write/protocol failures by default.
 - Restrict Salesforce bearer tokens to the session instance's HTTPS origin,
@@ -25,11 +30,15 @@
 - Correct the indentation of the multiple-connections documentation example.
 
 ### Features
+- Explicit sync/async `refresh_session()` recovery without resubmitting failed
+  no-replay operations; document prepared-request invalidation on instance changes.
 - Opt-in Salesforce CLI scratch-org acceptance tests for sync/async Custom
   Metadata read/copy/update, missing records and Tooling fetch/delete, with
   explicit target identity checks and automatic scratch-org cleanup.
 - Per-request replay policy, including `NO_REPLAY` for transport retries,
   expired-session replay, and redirects, in sync and async clients.
+- REST Metadata deployment submission applies `NO_REPLAY` automatically, while
+  still permitting initial login. Expired sessions do not silently resubmit ZIPs.
 - Metadata SOAP read/update resources with XML-preserving records, structured
   results/faults, bounded safe parsing, and non-replaying requests.
 - Optional `jwt` extra with encrypted PEM/OpenSSH RSA key loading and passphrase

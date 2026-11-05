@@ -1,12 +1,13 @@
-from unittest.mock import Mock, ANY
+from unittest.mock import ANY, Mock
 
 import pytest
 
+from sf_toolkit import NO_REPLAY
 from sf_toolkit.resources.metadata import (
-    DeployResult,
-    MetadataResource,
     DeployOptions,
     DeployRequest,
+    DeployResult,
+    MetadataResource,
 )
 
 
@@ -58,6 +59,7 @@ def test_deploy_success(mock_sf_client, mock_zip_file):
     # Verify the API call was made correctly
     mock_sf_client.post.assert_called_once_with(
         mock_sf_client.metadata_url + "/deployRequest",
+        extensions=NO_REPLAY.extensions,
         files=[
             (
                 "json",
@@ -120,6 +122,7 @@ def test_deploy_success_kwarg_options(mock_sf_client, mock_zip_file):
     # Verify the API call was made correctly
     mock_sf_client.post.assert_called_once_with(
         mock_sf_client.metadata_url + "/deployRequest",
+        extensions=NO_REPLAY.extensions,
         files=[
             (
                 "json",
