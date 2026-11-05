@@ -1,8 +1,10 @@
 # 📦 Changelog
 
-    Versioning is managed via Git tags (e.g., v1.2.3) and associated GitLab Releases. This changelog reflects updates introduced in each tagged release.
+    Versioning is managed via Git tags (e.g., v1.2.3) and associated GitHub Releases. This changelog reflects updates introduced in each tagged release.
 
 ## Unreleased
+
+## [v0.7.0] - 2026-11-05
 
 ### Fixes
 - Honor `strict_fields=True` on Metadata models at direct construction, typed
