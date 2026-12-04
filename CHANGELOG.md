@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+### Features
+- Support Salesforce OAuth authorization-code login with PKCE, including sync and
+  async token exchange.
+
 ## [v0.7.0] - 2026-11-05
 
 ### Fixes

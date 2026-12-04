@@ -4,6 +4,7 @@ from .keys import load_private_key
 from .types import SalesforceLogin, SalesforceToken, TokenRefreshCallback
 from .login_lazy import lazy_login
 from .login_cli import cli_login
+from .login_pkce import PKCEAuthorization, PKCETokens
 from .login_soap import (
     ip_filtering_non_service_login,
     ip_filtering_org_login,
@@ -27,6 +28,8 @@ __all__ = [
     "TokenRefreshCallback",
     "lazy_login",
     "cli_login",
+    "PKCEAuthorization",
+    "PKCETokens",
     "ip_filtering_non_service_login",
     "ip_filtering_org_login",
     "security_token_login",
