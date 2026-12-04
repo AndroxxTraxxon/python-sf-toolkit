@@ -348,10 +348,12 @@ The callback URI can use HTTPS or HTTP on a loopback host. Provide
 ``client_secret`` from your server's secret store if the app requires it for
 the code exchange.
 
-Start a fresh authorization attempt for each browser redirect. Keep the
-attempt in your server-side session so you can retrieve it for the same browser
-when Salesforce calls back. Each attempt creates a random state and verifier
-and sends only the state and S256 challenge to the authorization endpoint.
+Start a fresh authorization attempt for each browser redirect. Keep the attempt
+in short-lived server-side memory, keyed to the initiating browser session.
+The attempt holds the verifier and an in-process lock, so the callback must
+reach the same process. If the attempt has expired or the process has restarted,
+start a new authorization attempt. Each attempt generates a random state and
+verifier and sends the state and S256 challenge to the authorization endpoint.
 
 .. code-block:: python
 
@@ -363,7 +365,7 @@ and sends only the state and S256 challenge to the authorization endpoint.
        redirect_uri="https://inventory.example.com/oauth/salesforce/callback",
        scope="api refresh_token",
    )
-   # Save the attempt for the initiating browser and redirect it to:
+   # Retain the attempt in this process for the initiating browser and redirect it to:
    authorization_url = str(attempt.authorization_url)
 
 In the callback, handle OAuth errors and read a single ``code`` and ``state``
