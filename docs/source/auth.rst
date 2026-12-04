@@ -20,6 +20,8 @@ Here's a quick reference table of available authentication methods:
      - Legacy scripts; prefer a headless integration flow for production
    * - OAuth JWT Bearer
      - Server-to-server integration with a signing key
+   * - OAuth Authorization Code with PKCE
+     - Interactive user authorization through a browser and application callback
    * - OAuth Client Credentials
      - Service integration as a configured Run As user
    * - SOAP Security Token
@@ -335,6 +337,60 @@ If you already have a Salesforce access token and instance URL:
 
    # Use the token
    client = SalesforceClient(token=token)
+
+OAuth Authorization Code with PKCE
+-----------------------------------
+
+Use :class:`sf_toolkit.auth.PKCEAuthorization` when your Salesforce client app
+uses the OAuth web server flow with PKCE. Use an HTTPS Salesforce login origin
+such as your My Domain, and register the exact callback URI on the client app.
+The callback URI can use HTTPS or HTTP on a loopback host. Provide
+``client_secret`` from your server's secret store if the app requires it for
+the code exchange.
+
+Start a fresh authorization attempt for each browser redirect. Keep the
+attempt in your server-side session so you can retrieve it for the same browser
+when Salesforce calls back. Each attempt creates a random state and verifier
+and sends only the state and S256 challenge to the authorization endpoint.
+
+.. code-block:: python
+
+   from sf_toolkit.auth import PKCEAuthorization
+
+   attempt = PKCEAuthorization(
+       login_url="https://my-company.my.salesforce.com",
+       client_id=consumer_key,
+       redirect_uri="https://inventory.example.com/oauth/salesforce/callback",
+       scope="api refresh_token",
+   )
+   # Save the attempt for the initiating browser and redirect it to:
+   authorization_url = str(attempt.authorization_url)
+
+In the callback, handle OAuth errors and read a single ``code`` and ``state``
+from the query string. Retrieve the saved attempt and pass both values into
+``exchange()``, which checks state before sending the code to Salesforce.
+
+.. code-block:: python
+
+   import httpx
+   from sf_toolkit import SalesforceClient
+
+   with httpx.Client(timeout=15.0) as oauth:
+       tokens = attempt.exchange(oauth, code=callback_code, state=callback_state)
+
+   with SalesforceClient(token=tokens.session, timeout=30.0) as sf:
+       org_limits = sf.limits()
+
+For async applications, use ``await attempt.exchange_async(...)`` with an
+``httpx.AsyncClient`` and pass ``tokens.session`` to
+``AsyncSalesforceClient``. The OAuth HTTP client sets the timeout for the code
+exchange. The toolkit submits each attempt once and disables redirects on
+the exchange. Start a new authorization attempt if the exchange fails.
+
+If Salesforce issues a refresh token, it is available in
+``tokens.refresh_token``. A Salesforce client initialized with only the access
+token uses that session for API calls. Your application owns refresh-token storage
+and renewal, or can supply its own renewal callable through ``login=``.
 
 Token Refresh and Callbacks
 ---------------------------
